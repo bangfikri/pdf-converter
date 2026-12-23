@@ -312,6 +312,11 @@ sudo systemctl enable --now pdfmulti-web.service
 sudo systemctl status pdfmulti-web.service
 ```
 
+Untuk reload konfigurasi `systemd` dan restart service sekaligus setelah ada perubahan kode/config, cukup jalankan:
+```bash
+./restart_service.sh
+```
+
 ---
 
 ## Penggunaan CLI & Contoh Perintah
