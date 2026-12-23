@@ -39,6 +39,4 @@ Thumbs.db
 # Environment / secrets
 .env
 .env.*
-
-# macOS AppleDouble
 ._*

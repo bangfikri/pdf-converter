@@ -517,7 +517,8 @@
           <div class="field">
             <label for="pdfDeletePages">Nomor halaman yang akan dihapus (opsional)</label>
             <input id="pdfDeletePages" type="text" placeholder="Contoh: 1, 3-5, 10 (kosongkan jika tidak ada)" />
-            <small>Gunakan nomor halaman asli (mulai dari 1), pisahkan dengan koma atau rentang tanda hubung.</small>
+            <small>Gunakan nomor halaman asli (mulai dari 1), pisahkan dengan koma/rentang — atau langsung pilih lewat tombol <strong>Hapus Hal. Ini</strong> di preview bawah.</small>
+            <div id="pdfDeleteSummary" class="pdf-delete-summary hidden"></div>
           </div>
         </section>
 
@@ -552,7 +553,10 @@
                 <span id="pdfPreviewPageTotal">/ 1</span>
                 <button id="pdfNextPageBtn" type="button" class="btn btn-secondary btn-sm" title="Halaman berikutnya">›</button>
               </div>
-              <button id="pdfResetCropBtn" type="button" class="btn btn-secondary btn-sm">Reset Crop</button>
+              <div class="pdf-preview-actions">
+                <button id="pdfToggleDeletePageBtn" type="button" class="btn btn-danger-outline btn-sm">Hapus Hal. Ini</button>
+                <button id="pdfResetCropBtn" type="button" class="btn btn-secondary btn-sm">Reset Crop</button>
+              </div>
             </div>
             <div class="pdf-preview-hint">Tarik (drag) kursor di atas halaman untuk memilih area yang <strong>disimpan</strong>. Area gelap di luar kotak akan dipotong.</div>
             <div id="pdfCropStageWrap" class="pdf-crop-stage-wrap">
@@ -560,6 +564,9 @@
               <div id="pdfCropStage" class="pdf-crop-stage hidden">
                 <img id="pdfCropImg" alt="Preview halaman PDF" draggable="false" />
                 <div id="pdfCropRect" class="pdf-crop-rect hidden"></div>
+                <div id="pdfDeletedOverlay" class="pdf-deleted-overlay hidden">
+                  <span class="pdf-deleted-badge">Akan Dihapus</span>
+                </div>
               </div>
             </div>
           </div>

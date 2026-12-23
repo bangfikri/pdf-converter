@@ -27,7 +27,7 @@ Aplikasi Python modular untuk mengonversi dokumen PDF digital maupun hasil scan/
    - **Optimasi Ukuran & Validasi**: Kompresi JPEG/PNG/WebP melalui Pillow, deduplikasi gambar berbasis SHA-256, CSS responsif, validasi struktur internal EPUB 3, serta integrasi opsional dengan **EPUBCheck**.
 
 2. **Editor PDF Pra-Konversi & Editor EPUB Pasca-Konversi (Web UI)**
-   - **Editor PDF Opsional (`pdf_editor.py`)**: Edit metadata PDF, hapus halaman yang tidak diperlukan, dan *drag-to-crop* pratinjau visual sebelum konversi dijalankan.
+   - **Editor PDF Opsional (`pdf_editor.py`)**: Edit metadata PDF, hapus halaman langsung dari pratinjau aktif (sinkron dua arah dengan input rentang halaman), dan *drag-to-crop* pratinjau visual sebelum konversi dijalankan.
    - **Editor EPUB (`epub_editor.py`)**: Modal 4 tab langsung di Web UI untuk memeriksa dan mengedit hasil EPUB setelah konversi selesai.
 
 3. **Antarmuka Web / PWA Modern**
@@ -56,7 +56,7 @@ Aplikasi Python modular untuk mengonversi dokumen PDF digital maupun hasil scan/
 ## Struktur Folder Proyek
 
 ```text
-universal_pdf_multiformat/
+pdf-converter/
 ├── main.py                      # Entry point CLI
 ├── web.py                       # Entry point Web UI / PWA (FastAPI + Uvicorn)
 ├── README.md                    # Dokumentasi lengkap (CachyOS, Ubuntu, Raspbian, macOS)
@@ -120,7 +120,7 @@ sudo pacman -Syu python python-pip tesseract tesseract-data-eng tesseract-data-i
 paru -S epubcheck
 
 # Buat & aktifkan Python virtual environment (PEP 668)
-cd universal_pdf_multiformat
+cd pdf-converter
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip wheel
@@ -141,7 +141,7 @@ sudo apt install -y python3 python3-venv python3-pip \
 sudo apt install -y default-jre epubcheck
 
 # Buat & aktifkan Python virtual environment (PEP 668 pada Ubuntu 23.04+/Debian 12+)
-cd universal_pdf_multiformat
+cd pdf-converter
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip wheel
@@ -168,7 +168,7 @@ sudo apt install -y calibre
 sudo apt install -y default-jre
 
 # Buat & aktifkan Python virtual environment
-cd universal_pdf_multiformat
+cd pdf-converter
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip wheel
@@ -187,7 +187,7 @@ brew install python tesseract tesseract-lang poppler epubcheck
 brew install --cask calibre
 
 # Buat & aktifkan venv
-cd universal_pdf_multiformat
+cd pdf-converter
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip wheel
@@ -210,7 +210,7 @@ Aplikasi menyertakan antarmuka **Web / PWA** yang ringan dan responsif sehingga 
 Pastikan langkah instalasi paket sistem & `venv` pada bagian **Instalasi** di atas sudah selesai, lalu jalankan di dalam `.venv`:
 
 ```bash
-cd universal_pdf_multiformat
+cd pdf-converter
 source .venv/bin/activate
 pip install --upgrade pip wheel
 pip install -r requirements.txt
@@ -294,10 +294,10 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=pi
-WorkingDirectory=/home/pi/universal_pdf_multiformat
+WorkingDirectory=/home/pi/pdf-converter
 Environment="WEB_MAX_CONCURRENT_JOBS=2"
 Environment="WEB_JOB_TTL_SECONDS=3600"
-ExecStart=/home/pi/universal_pdf_multiformat/.venv/bin/python web.py --host 0.0.0.0 --port 8000 --workers 1 --max-jobs 2 --job-ttl-seconds 3600
+ExecStart=/home/pi/pdf-converter/.venv/bin/python web.py --host 0.0.0.0 --port 8000 --workers 1 --max-jobs 2 --job-ttl-seconds 3600
 Restart=on-failure
 RestartSec=5
 
@@ -457,7 +457,7 @@ Saat ini terdapat **80 unit & integration test** (mencakup konversi batch, dialo
    Gunakan `--jobs-dir /path/luar/project` atau environment variable `WEB_JOBS_DIR`, atau tekan tombol **Bersihkan Riwayat** di Web UI. Folder `output/_web_jobs/` juga otomatis dibersihkan setiap 1 jam (`--job-ttl-seconds 3600`).
 
 8. **Perubahan tombol/UI web belum muncul setelah update**:
-   Service worker (`sw.js`) menggunakan cache `pdf2ebook-shell-v19`. Lakukan hard refresh (`Ctrl+Shift+R` / `Cmd+Shift+R`) atau bersihkan data situs di browser jika tampilan lama masih tersimpan.
+   Service worker (`sw.js`) menggunakan cache `pdf2ebook-shell-v20`. Lakukan hard refresh (`Ctrl+Shift+R` / `Cmd+Shift+R`) atau bersihkan data situs di browser jika tampilan lama masih tersimpan.
 
 ---
 

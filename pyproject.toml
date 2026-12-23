@@ -3,7 +3,7 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "universal-pdf-multiformat"
+name = "pdf-converter"
 version = "1.0.0"
 description = "Universal PDF Multi-Format Ebook Converter (EPUB 3, AZW3, XTC, XTCH, XTCZ) with CLI & Web/PWA"
 readme = "README.md"

@@ -1531,6 +1531,84 @@
   let editPdfCurrentPage = 1;
   let editPdfPreviewObjectUrl = "";
 
+  function parsePageRangesToSet(spec, maxPages) {
+    const result = new Set();
+    const raw = String(spec || "").trim();
+    if (!raw) return result;
+    const limit = Math.max(1, Number(maxPages) || 1);
+    raw.split(",").forEach((part) => {
+      const token = part.trim();
+      if (!token) return;
+      if (token.includes("-")) {
+        const bounds = token.split("-");
+        if (bounds.length === 2) {
+          const a = parseInt(bounds[0].trim(), 10);
+          const b = parseInt(bounds[1].trim(), 10);
+          if (!Number.isNaN(a) && !Number.isNaN(b)) {
+            const start = Math.max(1, Math.min(a, b));
+            const end = Math.min(limit, Math.max(a, b));
+            for (let p = start; p <= end; p++) result.add(p);
+          }
+        }
+      } else {
+        const n = parseInt(token, 10);
+        if (!Number.isNaN(n) && n >= 1 && n <= limit) result.add(n);
+      }
+    });
+    return result;
+  }
+
+  function formatPageSetToRanges(pageSet) {
+    const sorted = Array.from(pageSet).sort((a, b) => a - b);
+    if (sorted.length === 0) return "";
+    const parts = [];
+    let start = sorted[0];
+    let prev = sorted[0];
+    for (let i = 1; i < sorted.length; i++) {
+      const cur = sorted[i];
+      if (cur === prev + 1) {
+        prev = cur;
+      } else {
+        parts.push(start === prev ? String(start) : `${start}-${prev}`);
+        start = cur;
+        prev = cur;
+      }
+    }
+    parts.push(start === prev ? String(start) : `${start}-${prev}`);
+    return parts.join(", ");
+  }
+
+  function updatePdfDeleteUi() {
+    const inputEl = $("pdfDeletePages");
+    const btn = $("pdfToggleDeletePageBtn");
+    const overlay = $("pdfDeletedOverlay");
+    const stage = $("pdfCropStage");
+    const summary = $("pdfDeleteSummary");
+    if (!inputEl || !btn) return;
+
+    const delSet = parsePageRangesToSet(inputEl.value, editPdfPageCount);
+    const isDeleted = delSet.has(editPdfCurrentPage);
+
+    btn.textContent = isDeleted
+      ? `Batalkan Hapus Hal. ${editPdfCurrentPage}`
+      : `Hapus Hal. ${editPdfCurrentPage}`;
+    btn.classList.toggle("btn-danger-active", isDeleted);
+    btn.classList.toggle("btn-danger-outline", !isDeleted);
+
+    if (overlay) overlay.classList.toggle("hidden", !isDeleted);
+    if (stage) stage.classList.toggle("is-marked-deleted", isDeleted);
+
+    if (summary) {
+      if (delSet.size > 0) {
+        summary.textContent = `${delSet.size} halaman akan dihapus: ${formatPageSetToRanges(delSet)}`;
+        summary.classList.remove("hidden");
+      } else {
+        summary.textContent = "";
+        summary.classList.add("hidden");
+      }
+    }
+  }
+
   function closeEditPdfModal() {
     const modal = $("editPdfModal");
     if (modal) modal.classList.add("hidden");
@@ -1569,6 +1647,7 @@
     const clamped = Math.max(1, Math.min(editPdfPageCount || 1, Number(pageNum) || 1));
     editPdfCurrentPage = clamped;
     $("pdfPreviewPageInput").value = String(clamped);
+    updatePdfDeleteUi();
     $("pdfPreviewLoading").classList.remove("hidden");
     $("pdfPreviewLoading").textContent = `Memuat preview halaman ${clamped}...`;
     $("pdfCropStage").classList.add("hidden");
@@ -1596,6 +1675,7 @@
         $("pdfPreviewLoading").classList.add("hidden");
         $("pdfCropStage").classList.remove("hidden");
         updateCropRectFromInputs();
+        updatePdfDeleteUi();
       };
       img.src = editPdfPreviewObjectUrl;
     } catch (err) {
@@ -1636,6 +1716,7 @@
     $("editPdfLoading").classList.remove("hidden");
     $("editPdfLoading").textContent = "Membaca metadata PDF...";
     $("pdfDeletePages").value = "";
+    updatePdfDeleteUi();
     $("pdfCropScope").value = "all";
     $("pdfCropPages").value = "";
     $("pdfCropPagesWrap").classList.add("hidden");
@@ -1751,6 +1832,24 @@
     });
     $("pdfPreviewPageInput").addEventListener("change", (e) => {
       loadPdfPreviewPage(Number(e.target.value) || 1);
+    });
+    $("pdfDeletePages").addEventListener("input", updatePdfDeleteUi);
+    $("pdfToggleDeletePageBtn").addEventListener("click", () => {
+      const inputEl = $("pdfDeletePages");
+      const delSet = parsePageRangesToSet(inputEl.value, editPdfPageCount);
+      if (delSet.has(editPdfCurrentPage)) {
+        delSet.delete(editPdfCurrentPage);
+        showToast(`Halaman ${editPdfCurrentPage} batal dihapus.`);
+      } else {
+        if (delSet.size >= Math.max(1, editPdfPageCount) - 1 && editPdfPageCount > 0) {
+          showToast("Minimal 1 halaman harus tersisa di PDF.");
+          return;
+        }
+        delSet.add(editPdfCurrentPage);
+        showToast(`Halaman ${editPdfCurrentPage} ditandai untuk dihapus.`);
+      }
+      inputEl.value = formatPageSetToRanges(delSet);
+      updatePdfDeleteUi();
     });
     $("pdfResetCropBtn").addEventListener("click", () => {
       ["pdfCropTop", "pdfCropRight", "pdfCropBottom", "pdfCropLeft"].forEach((id) => {
