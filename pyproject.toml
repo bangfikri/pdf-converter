@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "universal-pdf-multiformat"
+version = "1.0.0"
+description = "Universal PDF Multi-Format Ebook Converter (EPUB 3, AZW3, XTC, XTCH, XTCZ) with CLI & Web/PWA"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [
+    { name = "Universal PDF Multi-Format Project" }
+]
+dependencies = [
+    "PyMuPDF>=1.24.0",
+    "Pillow>=10.0.0",
+    "EbookLib>=0.18",
+    "lxml>=5.0.0",
+    "beautifulsoup4>=4.12.0",
+    "pytesseract>=0.3.10",
+]
+
+[project.optional-dependencies]
+web = [
+    "fastapi>=0.110.0",
+    "uvicorn[standard]>=0.27.0",
+    "python-multipart>=0.0.9",
+]
+fallback = [
+    "pdfplumber>=0.11.0",
+    "pypdfium2>=4.25.0",
+    "pypdf>=4.0.0",
+]
+xtcz = [
+    "lz4>=4.3.0",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+pdfmulti = "pdfmulti.cli:main"
+pdfmulti-web = "pdfmulti.web_app:cli_main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,598 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="PDF2Ebook" />
+  <title>Universal PDF Ebook Converter</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="header">
+      <div class="brand">
+        <img src="/static/icon-192.png" alt="Logo" class="brand-icon" />
+        <div>
+          <h1>Universal PDF Ebook Converter</h1>
+          <p>Konversi PDF digital &amp; scan/OCR ke EPUB 3, AZW3, dan Xteink</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="installBtn" class="btn btn-secondary btn-sm hidden" type="button">
+          Install App (PWA)
+        </button>
+        <button id="cleanupBtn" class="btn btn-secondary btn-sm" type="button" title="Hapus file upload &amp; hasil konversi lama yang sudah selesai">
+          Bersihkan Riwayat
+        </button>
+        <button id="resetBtn" class="btn btn-secondary btn-sm" type="button">
+          Reset Opsi
+        </button>
+      </div>
+    </header>
+
+    <div id="depPills" class="dep-pills" aria-label="Status dependensi sistem">
+      <span class="pill">Memeriksa dependensi...</span>
+    </div>
+
+    <div id="serverStatsBar" class="server-stats-bar" aria-label="Informasi beban server">
+      <span class="stat-chip"><strong>CPU</strong> <span id="statCpu">-</span></span>
+      <span class="stat-chip"><strong>RAM</strong> <span id="statRam">-</span></span>
+      <span class="stat-chip"><strong>Suhu</strong> <span id="statTemp">-</span></span>
+      <span class="stat-chip"><strong>Runtime</strong> <span id="statUptime">-</span></span>
+      <span class="stat-chip"><strong>TTL Job</strong> <span id="statTtl">-</span></span>
+      <button id="refreshStatsBtn" type="button" class="stat-refresh-btn" title="Muat ulang status server">↻</button>
+    </div>
+
+    <nav class="tab-bar" role="tablist" aria-label="Menu utama">
+      <button id="tabConvertBtn" class="tab-btn active" type="button" role="tab" aria-selected="true">
+        Konversi
+      </button>
+      <button id="tabHistoryBtn" class="tab-btn" type="button" role="tab" aria-selected="false">
+        Riwayat File di Server <span id="historyCountBadge" class="tab-badge">0</span>
+      </button>
+    </nav>
+
+    <div id="convertView">
+    <form id="convertForm">
+      <!-- 1. Upload -->
+      <section class="card">
+        <h2 class="card-title">1. Unggah File PDF &amp; Cover (Opsional)</h2>
+        <div class="upload-grid">
+          <div>
+            <label id="pdfDropzone" class="dropzone" for="pdfInput">
+              <strong>Tarik &amp; lepas file PDF di sini</strong>
+              <span>atau klik untuk memilih satu / beberapa file `.pdf`</span>
+              <input id="pdfInput" type="file" accept=".pdf,application/pdf" multiple />
+            </label>
+            <div id="pdfFileList" class="file-list"></div>
+          </div>
+
+          <div>
+            <label id="coverDropzone" class="dropzone" for="coverInput">
+              <strong>Cover Eksternal (Opsional)</strong>
+              <span>JPG / PNG / WebP — menggantikan halaman 1 PDF</span>
+              <input id="coverInput" type="file" accept="image/jpeg,image/png,image/webp" />
+            </label>
+            <div id="coverPreviewWrap" class="cover-preview-wrap hidden">
+              <img id="coverPreview" class="cover-preview" alt="Pratinjau cover" />
+              <div style="flex:1; min-width:0;">
+                <div id="coverFileName" style="font-size:0.84rem; font-weight:600; word-break:break-word;"></div>
+                <button id="removeCoverBtn" type="button" class="btn btn-secondary btn-sm" style="margin-top:0.35rem;">
+                  Hapus Cover Eksternal
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Format Output -->
+      <section class="card">
+        <h2 class="card-title">
+          <span>2. Pilih Format Output</span>
+          <button id="selectAllFormatsBtn" type="button" class="btn btn-secondary btn-sm">Pilih Semua</button>
+        </h2>
+        <div class="format-grid" id="formatGrid">
+          <label class="format-tile selected">
+            <input type="checkbox" name="formats" value="epub" checked />
+            <strong>EPUB 3</strong>
+            <small>Continuous flow (rekomendasi)</small>
+          </label>
+          <label class="format-tile">
+            <input type="checkbox" name="formats" value="azw3" />
+            <strong>Kindle AZW3</strong>
+            <small>Perlu Calibre terpasang</small>
+          </label>
+          <label class="format-tile">
+            <input type="checkbox" name="formats" value="xtc" />
+            <strong>Xteink XTC</strong>
+            <small>1-bit monokrom (eksperimental)</small>
+          </label>
+          <label class="format-tile">
+            <input type="checkbox" name="formats" value="xtch" />
+            <strong>Xteink XTCH</strong>
+            <small>2-bit grayscale (eksperimental)</small>
+          </label>
+          <label class="format-tile">
+            <input type="checkbox" name="formats" value="xtcz" />
+            <strong>Xteink XTCZ</strong>
+            <small>XTZ4 kompresi (eksperimental)</small>
+          </label>
+        </div>
+      </section>
+
+      <!-- 3. Halaman & Layout -->
+      <section class="card">
+        <h2 class="card-title">3. Pengaturan Halaman, Teks &amp; Layout</h2>
+        <div class="options-grid">
+          <div class="field">
+            <label for="imageOnlyPages">Halaman wajib gambar (opsional)</label>
+            <input id="imageOnlyPages" type="text" placeholder="Contoh: 2,3,41,109-111" />
+            <small>Disimpan langsung sebagai gambar tanpa ekstraksi teks / OCR.</small>
+          </div>
+
+          <div class="field">
+            <label for="excludePages">Halaman dihapus / dilewati (opsional)</label>
+            <input id="excludePages" type="text" placeholder="Contoh: 5,218-220" />
+            <small>Nomor halaman 1-based, mendukung koma dan rentang.</small>
+          </div>
+
+          <div class="field">
+            <label for="ocrLanguages">Bahasa OCR</label>
+            <select id="ocrLanguages">
+              <option value="eng+ind" selected>Inggris + Indonesia (eng+ind)</option>
+              <option value="ind+eng">Indonesia + Inggris (ind+eng)</option>
+              <option value="ind">Bahasa Indonesia (ind)</option>
+              <option value="eng">Bahasa Inggris (eng)</option>
+            </select>
+            <small>Dipakai otomatis bila halaman PDF berupa hasil scan.</small>
+          </div>
+
+          <div class="field">
+            <label for="batchMode">Mode proses banyak buku</label>
+            <select id="batchMode">
+              <option value="parallel" selected>Paralel sekaligus (sesuai worker tersedia)</option>
+              <option value="sequential">Satu per satu (berurutan)</option>
+            </select>
+            <small>Saat mengunggah lebih dari 1 PDF dalam satu batch.</small>
+          </div>
+        </div>
+
+        <div class="toggles-grid">
+          <label class="toggle">
+            <input id="removeBlankPages" type="checkbox" checked />
+            <span>Hapus halaman kosong (putih &amp; hitam polos)</span>
+          </label>
+          <label class="toggle">
+            <input id="preserveDisplayPages" type="checkbox" />
+            <span>Otomatis simpan halaman judul/border sebagai gambar</span>
+          </label>
+          <label class="toggle">
+            <input id="formatDialogue" type="checkbox" />
+            <span>Rapikan format percakapan / dialog</span>
+          </label>
+          <label class="toggle">
+            <input id="preserveFontStyles" type="checkbox" checked />
+            <span>Pertahankan bold, italic, monospace, superscript</span>
+          </label>
+          <label class="toggle">
+            <input id="tocMetadataOnly" type="checkbox" />
+            <span>Chapter/TOC hanya dari metadata PDF</span>
+          </label>
+          <label class="toggle">
+            <input id="removePageNumbers" type="checkbox" />
+            <span>Hapus nomor halaman di margin</span>
+          </label>
+          <label class="toggle">
+            <input id="separateFootnotes" type="checkbox" checked />
+            <span>Pisahkan &amp; tautkan footnote</span>
+          </label>
+          <label class="toggle">
+            <input id="coverFromFirstPage" type="checkbox" checked />
+            <span>Cover otomatis dari halaman 1 PDF</span>
+          </label>
+          <label class="toggle">
+            <input id="useSourceFilename" type="checkbox" />
+            <span>Gunakan nama file sumber (bukan judul metadata)</span>
+          </label>
+          <label class="toggle">
+            <input id="ocrEnabled" type="checkbox" checked />
+            <span>Aktifkan OCR otomatis (Tesseract)</span>
+          </label>
+          <label class="toggle">
+            <input id="extractImages" type="checkbox" checked />
+            <span>Pertahankan gambar &amp; ikon konten</span>
+          </label>
+          <label class="toggle">
+            <input id="continuousFlow" type="checkbox" />
+            <span>Gabungkan teks continuous flow</span>
+          </label>
+          <label class="toggle">
+            <input id="nonLatinAsImage" type="checkbox" />
+            <span>Simpan teks non-Latin (Arab/CJK) sebagai gambar inline</span>
+          </label>
+          <label class="toggle">
+            <input id="centerAlignAsImage" type="checkbox" />
+            <span>Simpan teks rata tengah (center) sebagai gambar</span>
+          </label>
+        </div>
+
+        <details class="advanced">
+          <summary>Pengaturan Lanjutan (OCR, Footnote, Kualitas Gambar)</summary>
+          <div class="options-grid">
+            <div class="field">
+              <label for="footnoteRatio">Ukuran font footnote</label>
+              <div class="range-row">
+                <input id="footnoteRatio" type="range" min="0.65" max="0.95" step="0.01" value="0.82" />
+                <span id="footnoteRatioVal" class="range-value">82%</span>
+              </div>
+              <small>Rasio terhadap teks utama (default: 82%).</small>
+            </div>
+
+            <div class="field">
+              <label for="imageQuality">Kualitas gambar output (JPEG)</label>
+              <div class="range-row">
+                <input id="imageQuality" type="range" min="40" max="95" step="1" value="82" />
+                <span id="imageQualityVal" class="range-value">82</span>
+              </div>
+              <small>Semakin tinggi semakin tajam, ukuran file lebih besar.</small>
+            </div>
+
+            <div class="field">
+              <label for="displayPageDpi">DPI halaman gambar / display</label>
+              <input id="displayPageDpi" type="number" min="100" max="300" step="10" value="180" />
+              <small>Default 180 DPI untuk halaman `--image-pages` &amp; judul besar.</small>
+            </div>
+
+            <div class="field">
+              <label for="displayFontRatio">Ambang rasio font judul besar</label>
+              <input id="displayFontRatio" type="number" min="1.2" max="4.0" step="0.05" value="1.65" />
+              <small>Default 1.65× ukuran font isi buku.</small>
+            </div>
+
+            <div class="field">
+              <label for="ocrDpi">DPI OCR</label>
+              <input id="ocrDpi" type="number" min="100" max="600" step="25" value="300" />
+              <small>Turunkan ke 200 DPI di Raspberry Pi agar lebih cepat.</small>
+            </div>
+
+            <div class="field">
+              <label for="minOcrConfidence">Ambang minimum confidence OCR</label>
+              <input id="minOcrConfidence" type="number" min="0" max="100" step="5" value="40" />
+              <small>Jika di bawah ambang, halaman disimpan sebagai gambar fallback.</small>
+            </div>
+          </div>
+
+          <div class="toggles-grid">
+            <label class="toggle">
+              <input id="maskEmbeddedImages" type="checkbox" checked />
+              <span>Masking gambar/ikon kecil sebelum OCR</span>
+            </label>
+            <label class="toggle">
+              <input id="filterDiagramNoise" type="checkbox" checked />
+              <span>Filter noise karakter garis/diagram OCR</span>
+            </label>
+            <label class="toggle">
+              <input id="optimizeImages" type="checkbox" checked />
+              <span>Optimasi &amp; kompresi ukuran gambar</span>
+            </label>
+          </div>
+        </details>
+      </section>
+
+      <!-- 4. Action Bar -->
+      <section class="card cta-bar">
+        <div style="font-size:0.86rem; color:var(--text-muted);" id="ctaHint">
+          Unggah minimal 1 file PDF lalu klik <strong>Mulai Konversi</strong>.
+        </div>
+        <button id="convertBtn" type="submit" class="btn btn-primary" disabled>
+          Mulai Konversi
+        </button>
+      </section>
+    </form>
+
+    <!-- Progress Panel -->
+    <section id="progressCard" class="card hidden">
+      <h2 class="card-title">
+        <span id="progressTitle">Memproses konversi...</span>
+        <div style="display:flex; align-items:center; gap:0.5rem; flex-wrap:wrap;">
+          <span id="progressPct" style="color:var(--primary); font-size:0.92rem;">0%</span>
+          <button id="cancelJobBtn" type="button" class="btn btn-danger btn-sm hidden">Stop / Batalkan</button>
+        </div>
+      </h2>
+      <div id="progressStage" style="font-size:0.88rem; color:var(--text-muted);">Menunggu antrean...</div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
+      <div id="bookProgressList" class="book-progress-list hidden"></div>
+      <details>
+        <summary style="cursor:pointer; font-size:0.82rem; color:var(--text-muted); margin-top:0.5rem;">
+          Lihat log gabungan semua proses
+        </summary>
+        <div id="logBox" class="log-box"></div>
+      </details>
+    </section>
+
+    <!-- Results Panel -->
+    <section id="resultsCard" class="card hidden">
+      <h2 class="card-title">
+        <span>Hasil Konversi</span>
+        <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+          <a id="downloadAllBtn" class="btn btn-primary btn-sm hidden" href="#">Unduh Semua (.zip)</a>
+          <button id="newJobBtn" type="button" class="btn btn-secondary btn-sm">Konversi Baru</button>
+        </div>
+      </h2>
+      <div id="errorBanner" class="alert-error hidden"></div>
+      <div id="submittedOptionsBox" class="hidden" style="margin:0 0 0.9rem; padding:0.75rem 0.9rem; border:1px solid var(--border); border-radius:0.65rem; background:var(--surface-2, rgba(255,255,255,0.03));"></div>
+      <div id="summaryList"></div>
+    </section>
+    </div>
+
+    <!-- History View -->
+    <section id="historyView" class="hidden">
+      <div class="card">
+        <h2 class="card-title">
+          <span>Riwayat File di Server</span>
+          <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
+            <button id="refreshHistoryBtn" type="button" class="btn btn-secondary btn-sm">Muat Ulang</button>
+          </div>
+        </h2>
+        <p id="historyHint" style="margin:0 0 0.9rem; font-size:0.84rem; color:var(--text-muted);">
+          File upload &amp; hasil konversi tetap tersedia untuk diunduh atau diperiksa metadata/chapter-nya selama belum melewati batas auto-cleanup.
+        </p>
+        <div id="historyList"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Metadata & Chapter Modal -->
+  <div id="inspectModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="inspectTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <div>
+          <h3 id="inspectTitle" style="margin:0; font-size:1.05rem;">Informasi File</h3>
+          <div id="inspectSubtitle" style="font-size:0.8rem; color:var(--text-muted);"></div>
+        </div>
+        <button id="closeInspectBtn" type="button" class="btn btn-secondary btn-sm">Tutup</button>
+      </div>
+      <div id="inspectBody" class="modal-body"></div>
+    </div>
+  </div>
+
+
+  <!-- Edit EPUB Modal -->
+  <div id="editEpubModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="editEpubTitle">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h3 id="editEpubTitle">Edit EPUB</h3>
+        <button id="closeEditEpubBtn" type="button" class="btn btn-secondary btn-sm">Tutup</button>
+      </div>
+      <div class="edit-tabs" role="tablist">
+        <button type="button" class="edit-tab active" data-edit-tab="meta">Metadata</button>
+        <button type="button" class="edit-tab" data-edit-tab="chapters">Chapter / TOC</button>
+        <button type="button" class="edit-tab" data-edit-tab="font">Font &amp; Layout</button>
+        <button type="button" class="edit-tab" data-edit-tab="cover">Cover</button>
+      </div>
+      <div class="modal-body">
+        <div id="editEpubError" class="alert-error hidden" style="margin-bottom:0.75rem;"></div>
+
+        <!-- Tab Metadata -->
+        <div id="editTabMeta" class="edit-tab-panel">
+          <div class="options-grid">
+            <div class="field">
+              <label for="editMetaTitle">Judul Buku</label>
+              <input id="editMetaTitle" type="text" placeholder="Judul buku" />
+            </div>
+            <div class="field">
+              <label for="editMetaCreator">Penulis</label>
+              <input id="editMetaCreator" type="text" placeholder="Nama penulis" />
+            </div>
+            <div class="field">
+              <label for="editMetaLanguage">Bahasa (kode ISO)</label>
+              <input id="editMetaLanguage" type="text" placeholder="id atau en" />
+            </div>
+            <div class="field">
+              <label for="editMetaPublisher">Penerbit</label>
+              <input id="editMetaPublisher" type="text" placeholder="Nama penerbit" />
+            </div>
+            <div class="field">
+              <label for="editMetaSubject">Kategori / Subjek</label>
+              <input id="editMetaSubject" type="text" placeholder="Novel, Fiksi, dll." />
+            </div>
+            <div class="field">
+              <label for="editMetaDate">Tanggal Terbit</label>
+              <input id="editMetaDate" type="text" placeholder="YYYY-MM-DD" />
+            </div>
+          </div>
+          <div class="field" style="margin-top:0.65rem;">
+            <label for="editMetaDescription">Deskripsi / Sinopsis</label>
+            <textarea id="editMetaDescription" rows="3" style="width:100%; border:1px solid var(--border); border-radius:8px; padding:0.5rem; font-family:inherit; background:var(--surface); color:var(--text);"></textarea>
+          </div>
+        </div>
+
+        <!-- Tab Chapters -->
+        <div id="editTabChapters" class="edit-tab-panel hidden">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.6rem; flex-wrap:wrap; gap:0.5rem;">
+            <span style="font-size:0.82rem; color:var(--text-muted);">Ubah judul, urutkan (↑/↓), atau hapus chapter di TOC EPUB.</span>
+            <button id="addEditChapterBtn" type="button" class="btn btn-secondary btn-sm">+ Tambah Chapter</button>
+          </div>
+          <div id="editChaptersList" class="edit-chapters-list"></div>
+        </div>
+
+        <!-- Tab Font -->
+        <div id="editTabFont" class="edit-tab-panel hidden">
+          <div class="options-grid">
+            <div class="field">
+              <label for="editFontPreset">Preset Font</label>
+              <select id="editFontPreset">
+                <option value="">Default (bawaan reader)</option>
+                <option value="Georgia, serif">Georgia (Serif)</option>
+                <option value="'Bookerly', Georgia, serif">Bookerly (Serif)</option>
+                <option value="'Literata', Georgia, serif">Literata (Serif)</option>
+                <option value="'Noto Serif', Georgia, serif">Noto Serif</option>
+                <option value="serif">Generic Serif</option>
+                <option value="'Inter', system-ui, sans-serif">Inter (Sans-serif)</option>
+                <option value="sans-serif">Generic Sans-serif</option>
+                <option value="custom">Kustom...</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="editFontFamily">Nama CSS Font-Family</label>
+              <input id="editFontFamily" type="text" placeholder="Contoh: 'Literata', serif" />
+            </div>
+            <div class="field">
+              <label for="editFontSize">Ukuran Font (em)</label>
+              <input id="editFontSize" type="number" min="0.6" max="2.4" step="0.05" value="1.00" />
+            </div>
+            <div class="field">
+              <label for="editLineHeight">Tinggi Baris (line-height)</label>
+              <input id="editLineHeight" type="number" min="1.0" max="2.8" step="0.05" value="1.55" />
+            </div>
+            <div class="field">
+              <label for="editTextAlign">Perataan Teks Paragraf</label>
+              <select id="editTextAlign">
+                <option value="">Default</option>
+                <option value="justify">Rata Kiri-Kanan (Justify)</option>
+                <option value="left">Rata Kiri (Left)</option>
+              </select>
+            </div>
+          </div>
+          <small style="display:block; margin-top:0.5rem; color:var(--text-muted);">Perubahan font diterapkan melalui blok CSS di stylesheet utama EPUB dan tetap bisa ditimpa pengaturan perangkat e-reader jika reader memaksa font sendiri.</small>
+        </div>
+
+        <!-- Tab Cover -->
+        <div id="editTabCover" class="edit-tab-panel hidden">
+          <div class="edit-cover-grid">
+            <div class="edit-cover-preview-box">
+              <div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:0.4rem;">Preview Cover</div>
+              <img id="editCoverPreview" alt="Cover EPUB" class="hidden" />
+              <div id="editCoverEmpty" style="font-size:0.82rem; color:var(--text-muted);">Belum ada gambar cover.</div>
+            </div>
+            <div class="field" style="flex:1;">
+              <label for="editCoverInput">Unggah Cover Baru (JPG / PNG / WebP)</label>
+              <input id="editCoverInput" type="file" accept="image/jpeg,image/png,image/webp" />
+              <small>Gambar otomatis dioptimalkan ke JPEG agar kompatibel di Kindle, Kobo, dan e-reader lain.</small>
+              <div style="margin-top:0.6rem;">
+                <button id="clearEditCoverBtn" type="button" class="btn btn-secondary btn-sm hidden">Batalkan Pilihan Cover Baru</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelEditEpubBtn" type="button" class="btn btn-secondary btn-sm">Batal</button>
+        <button id="saveEditEpubBtn" type="button" class="btn btn-primary btn-sm">Simpan Perubahan</button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- Edit PDF Modal (opsional sebelum konversi) -->
+  <div id="editPdfModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="editPdfTitle">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <div>
+          <h3 id="editPdfTitle">Edit PDF Sebelum Konversi</h3>
+          <div id="editPdfSubtitle" style="font-size:0.82rem; color:var(--text-muted);"></div>
+        </div>
+        <button id="closeEditPdfBtn" type="button" class="btn btn-secondary btn-sm" aria-label="Tutup">×</button>
+      </div>
+      <div class="modal-body">
+        <div id="editPdfLoading" style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.6rem;">Membaca metadata PDF...</div>
+
+        <section class="pdf-edit-section">
+          <h4>Metadata PDF (Baca Saja)</h4>
+          <div id="editPdfMetaGrid" class="pdf-meta-grid"></div>
+        </section>
+
+        <section class="pdf-edit-section">
+          <h4>Hapus Halaman</h4>
+          <div class="field">
+            <label for="pdfDeletePages">Nomor halaman yang akan dihapus (opsional)</label>
+            <input id="pdfDeletePages" type="text" placeholder="Contoh: 1, 3-5, 10 (kosongkan jika tidak ada)" />
+            <small>Gunakan nomor halaman asli (mulai dari 1), pisahkan dengan koma atau rentang tanda hubung.</small>
+          </div>
+        </section>
+
+        <section class="pdf-edit-section">
+          <h4>Crop Halaman PDF</h4>
+          <div class="options-grid">
+            <div class="field">
+              <label for="pdfCropScope">Cakupan Crop</label>
+              <select id="pdfCropScope">
+                <option value="all">Semua halaman</option>
+                <option value="selected">Halaman tertentu saja</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pdfCropUnit">Satuan Margin</label>
+              <select id="pdfCropUnit">
+                <option value="percent">Persen (%)</option>
+                <option value="pt">Points (pt)</option>
+              </select>
+            </div>
+          </div>
+          <div id="pdfCropPagesWrap" class="field hidden" style="margin-top:0.5rem;">
+            <label for="pdfCropPages">Nomor halaman yang di-crop</label>
+            <input id="pdfCropPages" type="text" placeholder="Contoh: 2-10, 15 (berdasarkan nomor halaman asli)" />
+          </div>
+          <div class="pdf-preview-wrap">
+            <div class="pdf-preview-toolbar">
+              <div class="pdf-preview-nav">
+                <button id="pdfPrevPageBtn" type="button" class="btn btn-secondary btn-sm" title="Halaman sebelumnya">‹</button>
+                <span>Hal.</span>
+                <input id="pdfPreviewPageInput" type="number" min="1" value="1" />
+                <span id="pdfPreviewPageTotal">/ 1</span>
+                <button id="pdfNextPageBtn" type="button" class="btn btn-secondary btn-sm" title="Halaman berikutnya">›</button>
+              </div>
+              <button id="pdfResetCropBtn" type="button" class="btn btn-secondary btn-sm">Reset Crop</button>
+            </div>
+            <div class="pdf-preview-hint">Tarik (drag) kursor di atas halaman untuk memilih area yang <strong>disimpan</strong>. Area gelap di luar kotak akan dipotong.</div>
+            <div id="pdfCropStageWrap" class="pdf-crop-stage-wrap">
+              <div id="pdfPreviewLoading" class="pdf-preview-loading">Memuat preview halaman...</div>
+              <div id="pdfCropStage" class="pdf-crop-stage hidden">
+                <img id="pdfCropImg" alt="Preview halaman PDF" draggable="false" />
+                <div id="pdfCropRect" class="pdf-crop-rect hidden"></div>
+              </div>
+            </div>
+          </div>
+          <div class="pdf-crop-grid" style="margin-top:0.6rem;">
+            <div class="field">
+              <label for="pdfCropTop">Atas</label>
+              <input id="pdfCropTop" type="number" min="0" max="45" step="0.5" value="0" />
+            </div>
+            <div class="field">
+              <label for="pdfCropRight">Kanan</label>
+              <input id="pdfCropRight" type="number" min="0" max="45" step="0.5" value="0" />
+            </div>
+            <div class="field">
+              <label for="pdfCropBottom">Bawah</label>
+              <input id="pdfCropBottom" type="number" min="0" max="45" step="0.5" value="0" />
+            </div>
+            <div class="field">
+              <label for="pdfCropLeft">Kiri</label>
+              <input id="pdfCropLeft" type="number" min="0" max="45" step="0.5" value="0" />
+            </div>
+          </div>
+          <small style="display:block; margin-top:0.4rem; color:var(--text-muted);">Isi 0 pada sisi yang tidak ingin dipotong. Crop memotong area <code>mediabox</code> &amp; <code>cropbox</code> berdasarkan nomor halaman asli.</small>
+        </section>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelEditPdfBtn" type="button" class="btn btn-secondary btn-sm">Batal</button>
+        <button id="downloadEditPdfBtn" type="button" class="btn btn-secondary btn-sm">Download Hasil Edit</button>
+        <button id="applyEditPdfBtn" type="button" class="btn btn-primary btn-sm">Terapkan untuk Konversi</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

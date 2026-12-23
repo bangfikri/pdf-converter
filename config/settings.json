@@ -1,0 +1,90 @@
+{
+  "general": {
+    "input_dir": "pdf",
+    "output_dir": "output",
+    "log_dir": "logs",
+    "log_level": "INFO",
+    "temp_cleanup": true,
+    "organize_by_format": true,
+    "use_metadata_title_filename": true
+  },
+  "epub": {
+    "continuous_flow": true,
+    "preserve_font_styles": true,
+    "remove_page_numbers": true,
+    "separate_footnotes": true,
+    "footnote_font_ratio": 0.82,
+    "use_headings": false,
+    "toc_from_metadata_only": true,
+    "auto_toc": true,
+    "fallback_toc_title": "Mulai Membaca",
+    "extract_images": true,
+    "optimize_images": true,
+    "image_max_width": 1200,
+    "image_max_height": 1600,
+    "image_quality": 82,
+    "image_format": "JPEG",
+    "cover_from_first_page": true,
+    "cover_dpi": 150,
+    "cover_max_width": 1200,
+    "cover_quality": 88,
+    "base_font_size_em": 1.0,
+    "line_height": 1.55,
+    "validate_epubcheck": true,
+    "default_language": "id",
+    "default_publisher": "Universal PDF Multi-Format Ebook Converter",
+    "format_dialogue": true,
+    "preserve_display_pages_as_image": true,
+    "display_page_font_ratio": 1.65,
+    "display_page_dpi": 180,
+    "image_only_pages": [],
+    "exclude_pages": [],
+    "cover_image_path": "",
+    "remove_blank_pages": true
+  },
+  "ocr": {
+    "enabled": true,
+    "languages": "eng+ind",
+    "dpi": 300,
+    "min_text_chars_per_page": 35,
+    "min_ocr_confidence": 40.0,
+    "fallback_render_page_on_failure": true,
+    "tesseract_psm": 3,
+    "tesseract_oem": 3,
+    "mask_embedded_images": true,
+    "filter_diagram_noise": true
+  },
+  "page_numbers": {
+    "margin_top_ratio": 0.11,
+    "margin_bottom_ratio": 0.11,
+    "margin_left_ratio": 0.12,
+    "margin_right_ratio": 0.12,
+    "remove_roman_numerals": true,
+    "remove_arabic_numerals": true,
+    "remove_labeled_page_markers": true
+  },
+  "footnotes": {
+    "bottom_zone_ratio": 0.72,
+    "max_font_ratio_to_body": 0.92,
+    "link_in_text_markers": true
+  },
+  "kindle": {
+    "enabled": true,
+    "backend": "ebook-convert",
+    "extra_args": [
+      "--output-profile",
+      "kindle_pw3",
+      "--smarten-punctuation"
+    ]
+  },
+  "xteink": {
+    "enabled": true,
+    "device_preset": "xteink-x4",
+    "width": 480,
+    "height": 800,
+    "dithering": true,
+    "xtcz_block_size": 4096,
+    "render_dpi": 150,
+    "reading_direction": 0
+  }
+}

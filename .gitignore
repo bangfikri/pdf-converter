@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Runtime & user files (jangan upload ke GitHub)
+pdf/*
+!pdf/.gitkeep
+output/*
+!output/.gitkeep
+logs/*
+!logs/.gitkeep
+_web_jobs/
+*.epub
+*.azw3
+*.xtc
+*.xtch
+*.xtcz
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Environment / secrets
+.env
+.env.*
