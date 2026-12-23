@@ -384,6 +384,144 @@ class WebAppTests(unittest.TestCase):
             worker_2.cleanup_all_finished()
             self.assertEqual(worker_1.load_settings()["ocr_dpi"], 200)
 
+    def test_load_from_disk_restores_options_and_external_cover(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_root = Path(tmp)
+            worker_1 = JobManager(jobs_root=jobs_root, max_concurrent_jobs=2)
+            worker_2 = JobManager(jobs_root=jobs_root, max_concurrent_jobs=2)
+
+            opts = {"ocr_enabled": True, "ocr_languages": "ind", "non_latin_as_image": True}
+            rec = worker_1.create_job(formats=["epub"], options=opts)
+            cover_path = rec.job_dir / "external_cover.jpg"
+            cover_path.write_bytes(b"fake-jpg")
+            rec.external_cover_path = cover_path
+            worker_1.save_status(rec)
+
+            loaded = worker_2.get(rec.job_id)
+            self.assertIsNotNone(loaded)
+            assert loaded is not None
+            self.assertEqual(loaded.options, opts)
+            self.assertEqual(loaded.external_cover_path, cover_path)
+
+    def test_recover_interrupted_jobs_requeues_and_preserves_state(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_root = Path(tmp)
+            old_mgr = JobManager(jobs_root=jobs_root, max_concurrent_jobs=2)
+
+            opts = {"ocr_enabled": False, "format_dialogue": True}
+            rec = old_mgr.create_job(formats=["epub"], options=opts)
+            (rec.input_dir / "book.pdf").write_bytes(b"%PDF-1.4")
+            cover_path = rec.job_dir / "external_cover.png"
+            cover_path.write_bytes(b"png")
+            rec.external_cover_path = cover_path
+            partial_out = rec.output_dir / "epub" / "partial.epub"
+            partial_out.parent.mkdir(parents=True, exist_ok=True)
+            partial_out.write_bytes(b"partial")
+            rec.status = "running"
+            rec.progress_pct = 45
+            rec.worker_pid = 999999  # simulated dead worker PID
+            old_mgr.save_status(rec)
+
+            seen: dict[str, object] = {}
+
+            class _FakeEngine:
+                def __init__(self, config, logger):
+                    seen["format_dialogue"] = config.get("epub", "format_dialogue")
+                    seen["cover_image_path"] = config.get("epub", "cover_image_path")
+
+                def convert_batch(self, source, formats, output_dir, recursive=False, progress_cb=None, max_workers=1, slot_semaphore=None, is_cancelled=None, book_status_cb=None):
+                    seen["partial_existed"] = partial_out.exists()
+                    out_file = output_dir / "epub" / "book.epub"
+                    out_file.parent.mkdir(parents=True, exist_ok=True)
+                    out_file.write_bytes(b"epub-ok")
+                    from types import SimpleNamespace
+
+                    fake_res = SimpleNamespace(
+                        format_name="epub",
+                        success=True,
+                        experimental=False,
+                        message="ok",
+                        warnings=[],
+                        file_size_bytes=7,
+                        output_path=out_file,
+                    )
+                    fake_doc = SimpleNamespace(
+                        metadata=SimpleNamespace(title="Recovered"),
+                        stats={},
+                    )
+                    return [(source / "book.pdf", fake_doc, [fake_res], None)]
+
+            new_mgr = JobManager(jobs_root=jobs_root, max_concurrent_jobs=2)
+            with patch("pdfmulti.web_app._pid_is_alive", return_value=False), patch(
+                "pdfmulti.web_app.ConversionEngine", _FakeEngine
+            ):
+                recovered = new_mgr.recover_interrupted_jobs()
+                executor = new_mgr._ensure_executor()
+                executor.shutdown(wait=True)
+
+            self.assertEqual(recovered, [rec.job_id])
+            self.assertFalse(seen.get("partial_existed"))
+            self.assertTrue(seen.get("format_dialogue"))
+            self.assertEqual(seen.get("cover_image_path"), str(cover_path))
+            final_rec = new_mgr.get(rec.job_id)
+            assert final_rec is not None
+            self.assertEqual(final_rec.status, "completed")
+            self.assertTrue(any("dijadwalkan ulang" in line for line in final_rec.logs))
+
+    def test_recover_interrupted_jobs_handles_cancelled_missing_input_and_live_pid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_root = Path(tmp)
+            old_mgr = JobManager(jobs_root=jobs_root, max_concurrent_jobs=2)
+
+            cancelled_job = old_mgr.create_job(formats=["epub"], options={})
+            (cancelled_job.input_dir / "a.pdf").write_bytes(b"%PDF-1.4")
+            cancelled_job.status = "running"
+            old_mgr.save_status(cancelled_job)
+            (cancelled_job.job_dir / ".cancel").write_text("cancelled", encoding="utf-8")
+
+            missing_pdf_job = old_mgr.create_job(formats=["epub"], options={})
+            missing_pdf_job.status = "running"
+            old_mgr.save_status(missing_pdf_job)
+
+            live_pid_job = old_mgr.create_job(formats=["epub"], options={})
+            (live_pid_job.input_dir / "b.pdf").write_bytes(b"%PDF-1.4")
+            live_pid_job.status = "running"
+            live_pid_job.worker_pid = 123456
+            old_mgr.save_status(live_pid_job)
+
+            done_job = old_mgr.create_job(formats=["epub"], options={})
+            done_job.status = "completed"
+            old_mgr.save_status(done_job)
+
+            new_mgr = JobManager(jobs_root=jobs_root, max_concurrent_jobs=2)
+            with patch("pdfmulti.web_app._pid_is_alive", side_effect=lambda pid: pid == 123456):
+                recovered = new_mgr.recover_interrupted_jobs()
+
+            self.assertEqual(recovered, [])
+            self.assertEqual(new_mgr.get(cancelled_job.job_id).status, "cancelled")
+            self.assertEqual(new_mgr.get(missing_pdf_job.job_id).status, "failed")
+            self.assertEqual(new_mgr.get(live_pid_job.job_id).status, "running")
+            self.assertEqual(new_mgr.get(done_job.job_id).status, "completed")
+
+    def test_begin_shutdown_marks_flag_and_requeues_active_job(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_root = Path(tmp)
+            mgr = JobManager(jobs_root=jobs_root, max_concurrent_jobs=2)
+            rec = mgr.create_job(formats=["epub"], options={"ocr_enabled": False})
+            (rec.input_dir / "a.pdf").write_bytes(b"%PDF-1.4")
+            rec.status = "running"
+            rec.worker_pid = 4242
+            mgr.save_status(rec)
+
+            mgr.begin_shutdown()
+            self.assertTrue(mgr.is_shutting_down())
+
+            reloaded = JobManager(jobs_root=jobs_root).get(rec.job_id)
+            assert reloaded is not None
+            self.assertEqual(reloaded.status, "queued")
+            self.assertIsNone(reloaded.worker_pid)
+            self.assertEqual(reloaded.options, {"ocr_enabled": False})
+
 
 if __name__ == "__main__":
     unittest.main()

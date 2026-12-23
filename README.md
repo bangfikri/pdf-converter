@@ -300,6 +300,7 @@ Environment="WEB_JOB_TTL_SECONDS=3600"
 ExecStart=/home/pi/pdf-converter/.venv/bin/python web.py --host 0.0.0.0 --port 8000 --workers 1 --max-jobs 2 --job-ttl-seconds 3600
 Restart=on-failure
 RestartSec=5
+TimeoutStopSec=60
 
 [Install]
 WantedBy=multi-user.target
@@ -314,8 +315,15 @@ sudo systemctl status pdfmulti-web.service
 
 Untuk reload konfigurasi `systemd` dan restart service sekaligus setelah ada perubahan kode/config, cukup jalankan:
 ```bash
+# Default: menunggu semua job aktif/antre selesai sebelum restart
 ./restart_service.sh
+
+# Opsi tambahan: batas tunggu (detik), port khusus, atau paksa restart langsung
+./restart_service.sh --port 8000 --timeout 600
+./restart_service.sh --force
 ```
+
+> *Penanganan restart otomatis*: Saat shutdown (`SIGTERM`), server berhenti menerima job baru (HTTP `503`) dan menyimpan status job yang belum selesai. Jika proses tetap terputus sebelum selesai (mis. karena `--force` atau crash), job tersebut otomatis dijadwalkan ulang dari awal saat service aktif kembali (dengan `options` dan cover eksternal tetap terjaga).
 
 ---
 

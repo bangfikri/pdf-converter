@@ -16,6 +16,7 @@ import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -387,6 +388,7 @@ class JobRecord:
     error: str = ""
     cancel_requested: bool = False
     session_id: str = ""
+    worker_pid: Optional[int] = None
     logs: list[str] = field(default_factory=list)
     books: list[dict[str, Any]] = field(default_factory=list)
     summaries: list[dict[str, Any]] = field(default_factory=list)
@@ -405,6 +407,8 @@ class JobRecord:
             "error": self.error,
             "cancel_requested": self.cancel_requested,
             "session_id": self.session_id,
+            "worker_pid": self.worker_pid,
+            "external_cover_filename": self.external_cover_path.name if self.external_cover_path else "",
             "options": dict(self.options) if isinstance(self.options, dict) else {},
             "logs": list(self.logs[-MAX_STORED_LOGS:]),
             "books": list(self.books),
@@ -438,6 +442,21 @@ class _JobLogHandler(logging.Handler):
             pass
 
 
+def _pid_is_alive(pid: int) -> bool:
+    """Return True if a local process with ``pid`` currently exists."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
 class JobManager:
     """Concurrent thread-pool job manager with atomic disk-backed ``status.json``.
 
@@ -465,6 +484,7 @@ class JobManager:
         self._executor: Optional[ThreadPoolExecutor] = None
         self._last_cleanup = 0.0
         self._cleanup_started = False
+        self._shutting_down = False
 
     def _ensure_executor(self) -> ThreadPoolExecutor:
         with self._lock:
@@ -536,13 +556,24 @@ class JobManager:
             data = json.loads(status_file.read_text(encoding="utf-8"))
         except Exception:
             return None
+        raw_options = data.get("options")
+        options = dict(raw_options) if isinstance(raw_options, dict) else {}
+        cover_name = str(data.get("external_cover_filename") or "").strip()
+        external_cover_path: Optional[Path] = None
+        if cover_name and "/" not in cover_name and "\\" not in cover_name and ".." not in cover_name:
+            candidate_cover = job_dir / cover_name
+            if candidate_cover.exists() and candidate_cover.is_file():
+                external_cover_path = candidate_cover
+        raw_worker_pid = data.get("worker_pid")
+        worker_pid = int(raw_worker_pid) if isinstance(raw_worker_pid, int) and raw_worker_pid > 0 else None
         return JobRecord(
             job_id=job_id,
             job_dir=job_dir,
             input_dir=job_dir / "input",
             output_dir=job_dir / "output",
             formats=list(data.get("formats") or []),
-            options={},
+            options=options,
+            external_cover_path=external_cover_path,
             status=str(data.get("status") or "queued"),
             stage=str(data.get("stage") or ""),
             current=int(data.get("current") or 0),
@@ -551,6 +582,7 @@ class JobManager:
             error=str(data.get("error") or ""),
             cancel_requested=bool(data.get("cancel_requested", False)) or self._cancel_marker_path(job_dir).exists(),
             session_id=str(data.get("session_id") or ""),
+            worker_pid=worker_pid,
             logs=list(data.get("logs") or []),
             books=list(data.get("books") or []),
             summaries=list(data.get("summaries") or []),
@@ -592,8 +624,111 @@ class JobManager:
         return record
 
     def enqueue(self, job_id: str) -> None:
+        with self._lock:
+            rec = self._jobs.get(job_id)
+            if rec is not None and rec.worker_pid is None:
+                rec.worker_pid = os.getpid()
+                self.save_status(rec)
         executor = self._ensure_executor()
         executor.submit(self._run_job_by_id, job_id)
+
+    def is_shutting_down(self) -> bool:
+        with self._lock:
+            return self._shutting_down
+
+    def begin_shutdown(self) -> None:
+        """Stop accepting new jobs and prepare active jobs for recovery on next startup."""
+        with self._lock:
+            self._shutting_down = True
+            active_records = [
+                rec for rec in self._jobs.values()
+                if rec.status in ("queued", "running")
+            ]
+            executor = self._executor
+        now_label = time.strftime("%H:%M:%S")
+        for rec in active_records:
+            if rec.cancel_requested or self._cancel_marker_path(rec.job_dir).exists():
+                continue
+            rec.worker_pid = None
+            rec.status = "queued"
+            rec.stage = "Server sedang di-restart — akan dilanjutkan otomatis..."
+            rec.logs.append(f"{now_label} | INFO | Server sedang di-restart, job akan dijadwalkan ulang saat aktif kembali.")
+            self.save_status(rec)
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    def recover_interrupted_jobs(self) -> list[str]:
+        """Re-enqueue jobs left in ``queued``/``running`` state after a process restart.
+
+        Skips jobs owned by a different live worker PID (safe with ``--workers > 1``).
+        Returns the list of re-enqueued job IDs.
+        """
+        if not self.jobs_root.exists():
+            return []
+        recovered: list[str] = []
+        now_label = time.strftime("%H:%M:%S")
+        my_pid = os.getpid()
+
+        for entry in sorted(self.jobs_root.iterdir()):
+            if not entry.is_dir() or not _JOB_ID_RE.match(entry.name):
+                continue
+            with self._lock:
+                if entry.name in self._jobs:
+                    continue
+            rec = self._load_from_disk(entry.name)
+            if rec is None or rec.status not in ("queued", "running"):
+                continue
+            if rec.worker_pid is not None and rec.worker_pid != my_pid and _pid_is_alive(rec.worker_pid):
+                continue
+
+            if rec.cancel_requested or self._cancel_marker_path(rec.job_dir).exists():
+                rec.cancel_requested = True
+                rec.status = "cancelled"
+                rec.stage = "Dibatalkan oleh pengguna."
+                rec.error = ""
+                rec.worker_pid = None
+                rec.finished_at = time.time()
+                self.save_status(rec)
+                continue
+
+            input_pdfs = (
+                [p for p in rec.input_dir.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"]
+                if rec.input_dir.exists()
+                else []
+            )
+            if not input_pdfs:
+                rec.status = "failed"
+                rec.stage = "Gagal memulihkan job setelah restart."
+                rec.error = "File PDF sumber tidak ditemukan di folder job."
+                rec.worker_pid = None
+                rec.finished_at = time.time()
+                self.save_status(rec)
+                continue
+
+            if rec.output_dir.exists():
+                shutil.rmtree(rec.output_dir, ignore_errors=True)
+            rec.output_dir.mkdir(parents=True, exist_ok=True)
+
+            rec.status = "queued"
+            rec.stage = "Server di-restart — menjadwalkan ulang otomatis..."
+            rec.current = 0
+            rec.progress_pct = 0
+            rec.error = ""
+            rec.books = []
+            rec.summaries = []
+            rec.outputs = []
+            rec.finished_at = None
+            rec.worker_pid = my_pid
+            rec.logs.append(f"{now_label} | INFO | Server di-restart, job dijadwalkan ulang otomatis.")
+
+            with self._lock:
+                self._jobs[rec.job_id] = rec
+                self._cancel_events[rec.job_id] = threading.Event()
+            self.save_status(rec)
+            self.enqueue(rec.job_id)
+            recovered.append(rec.job_id)
+
+        return recovered
 
     def get(self, job_id: str) -> Optional[JobRecord]:
         with self._lock:
@@ -838,6 +973,8 @@ class JobManager:
         return rec
 
     def _run_job_by_id(self, job_id: str) -> None:
+        if self.is_shutting_down():
+            return
         rec = self.get(job_id)
         if rec is None:
             return
@@ -878,6 +1015,7 @@ class JobManager:
         return job_logger, mem_handler, file_handler
 
     def _run_job(self, rec: JobRecord) -> None:
+        rec.worker_pid = os.getpid()
         rec.status = "running"
         rec.stage = "Menyiapkan mesin konversi..."
         rec.progress_pct = 2
@@ -991,6 +1129,7 @@ class JobManager:
             rec.stage = "Terjadi kesalahan saat konversi."
             rec.error = str(exc)
         finally:
+            rec.worker_pid = None
             rec.finished_at = time.time()
             self.save_status(rec)
             logger.removeHandler(mem_handler)
@@ -1128,13 +1267,23 @@ def create_app():
             "  pip install fastapi 'uvicorn[standard]' python-multipart"
         ) from exc
 
+    job_manager = JobManager()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        job_manager.cleanup_expired()
+        job_manager.start_auto_cleanup()
+        job_manager.recover_interrupted_jobs()
+        try:
+            yield
+        finally:
+            job_manager.begin_shutdown()
+
     app = FastAPI(
         title="Universal PDF Multi-Format Ebook Converter",
         version="1.0.0",
+        lifespan=lifespan,
     )
-    job_manager = JobManager()
-    job_manager.cleanup_expired()
-    job_manager.start_auto_cleanup()
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -1207,6 +1356,11 @@ def create_app():
 
     @app.post("/api/convert")
     async def convert(request: Request):
+        if job_manager.is_shutting_down():
+            raise HTTPException(
+                status_code=503,
+                detail="Server sedang di-restart. Silakan tunggu sebentar lalu kirim ulang.",
+            )
         try:
             form = await request.form()
         except Exception as exc:
@@ -1280,6 +1434,7 @@ def create_app():
             await cover.close()
             if cover_dest.stat().st_size > 0:
                 rec.external_cover_path = cover_dest
+                job_manager.save_status(rec)
 
         job_manager.enqueue(rec.job_id)
         return JSONResponse(status_code=202, content={"job_id": rec.job_id, "status": rec.status})
