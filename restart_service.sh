@@ -26,10 +26,18 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --port)
+      if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
+        echo "Error: --port membutuhkan angka port yang valid." >&2
+        exit 1
+      fi
       SERVICE_PORT="$2"
       shift 2
       ;;
     --timeout)
+      if [[ $# -lt 2 ]] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
+        echo "Error: --timeout membutuhkan angka detik (>= 0)." >&2
+        exit 1
+      fi
       WAIT_TIMEOUT="$2"
       shift 2
       ;;

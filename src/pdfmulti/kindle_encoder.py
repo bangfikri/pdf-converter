@@ -82,7 +82,7 @@ class KindleEncoder:
 
         extra_args = list(self.config.get("kindle", "extra_args", []))
         cmd = [self.backend_cmd, str(src), str(out_path), *extra_args]
-        self.logger.info("Menjalankan konversi AZW3: %s", " ".join(cmd))
+        self.logger.info("Menjalankan konversi AZW3: %s -> %s", src.name, out_path.name)
 
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, check=False, env=self._build_clean_env())

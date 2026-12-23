@@ -225,6 +225,32 @@ class TestEpubEditor(unittest.TestCase):
         self.assertEqual(parsed["line_height"], 1.55)
         self.assertEqual(parsed["text_align"], "")
 
+    def test_security_sanitizes_href_css_and_ncx_backreferences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            epub_path = _create_sample_epub(Path(tmp) / "sec.epub", with_cover=False)
+            update_epub(
+                epub_path,
+                chapters=[
+                    {"title": r"Bab \1 Regex Test", "href": "javascript:alert(1)"},
+                    {"title": "Eksternal", "href": "https://evil.example/x"},
+                    {"title": "Valid", "href": "chap1.xhtml#s1"},
+                ],
+                font={
+                    "font_family": "Georgia */ body { background: url(https://evil.example/a) } /*",
+                },
+            )
+            with zipfile.ZipFile(epub_path, "r") as zf:
+                nav_txt = zf.read("EPUB/nav.xhtml").decode("utf-8")
+                ncx_txt = zf.read("EPUB/toc.ncx").decode("utf-8")
+                css_txt = zf.read("EPUB/style/main.css").decode("utf-8")
+                self.assertNotIn("javascript:", nav_txt.lower())
+                self.assertNotIn("https://evil.example", nav_txt.lower())
+                self.assertIn('href="chap1.xhtml#s1"', nav_txt)
+                self.assertIn(r"Bab \1 Regex Test", ncx_txt)
+                self.assertNotIn("javascript:", ncx_txt.lower())
+                self.assertNotIn("url(", css_txt.lower())
+                self.assertNotIn("https://evil.example", css_txt.lower())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -522,6 +522,108 @@ class WebAppTests(unittest.TestCase):
             self.assertIsNone(reloaded.worker_pid)
             self.assertEqual(reloaded.options, {"ocr_enabled": False})
 
+    def test_job_id_is_128_bit_hex(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = JobManager(jobs_root=Path(tmp))
+            rec = mgr.create_job(formats=["epub"], options={})
+            self.assertEqual(len(rec.job_id), 32)
+            int(rec.job_id, 16)
+
+    def test_recover_interrupted_jobs_stops_after_max_retries(self) -> None:
+        from pdfmulti.web_app import MAX_JOB_AUTO_RETRIES
+
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_root = Path(tmp)
+            old_mgr = JobManager(jobs_root=jobs_root, max_concurrent_jobs=2)
+            rec = old_mgr.create_job(formats=["epub"], options={})
+            (rec.input_dir / "poison.pdf").write_bytes(b"%PDF-1.4")
+            rec.status = "running"
+            rec.worker_pid = 999999
+            rec.retry_count = MAX_JOB_AUTO_RETRIES
+            old_mgr.save_status(rec)
+
+            new_mgr = JobManager(jobs_root=jobs_root, max_concurrent_jobs=2)
+            with patch("pdfmulti.web_app._pid_is_alive", return_value=False):
+                recovered = new_mgr.recover_interrupted_jobs()
+
+            self.assertEqual(recovered, [])
+            failed = new_mgr.get(rec.job_id)
+            assert failed is not None
+            self.assertEqual(failed.status, "failed")
+            self.assertIn("berulang kali", failed.error)
+
+    def test_sanitize_ocr_languages(self) -> None:
+        from pdfmulti.web_app import sanitize_ocr_languages
+
+        self.assertEqual(sanitize_ocr_languages("ind+eng"), "ind+eng")
+        self.assertEqual(sanitize_ocr_languages("ara"), "ara")
+        self.assertEqual(sanitize_ocr_languages("--psm 6"), "eng+ind")
+        self.assertEqual(sanitize_ocr_languages("eng; rm -rf /"), "eng+ind")
+        self.assertEqual(sanitize_ocr_languages(""), "eng+ind")
+
+    def test_get_trusted_client_ip_ignores_spoofed_headers_from_untrusted_peer(self) -> None:
+        from types import SimpleNamespace
+        from pdfmulti.web_app import get_trusted_client_ip
+
+        untrusted = SimpleNamespace(
+            client=SimpleNamespace(host="203.0.113.50"),
+            headers={"cf-connecting-ip": "1.2.3.4", "x-forwarded-for": "5.6.7.8"},
+        )
+        self.assertEqual(get_trusted_client_ip(untrusted, trusted_proxies={"127.0.0.1"}), "203.0.113.50")
+
+        trusted = SimpleNamespace(
+            client=SimpleNamespace(host="127.0.0.1"),
+            headers={"cf-connecting-ip": "198.51.100.7", "x-forwarded-for": "5.6.7.8"},
+        )
+        self.assertEqual(get_trusted_client_ip(trusted, trusted_proxies={"127.0.0.1"}), "198.51.100.7")
+
+    def test_ip_rate_limiter_cooldown_and_window(self) -> None:
+        from pdfmulti.web_app import IpRateLimiter
+
+        lim = IpRateLimiter()
+        self.assertIsNone(lim.peek_cooldown("convert:1.1.1.1", 60.0))
+        lim.mark("convert:1.1.1.1")
+        wait = lim.peek_cooldown("convert:1.1.1.1", 60.0)
+        self.assertIsNotNone(wait)
+        self.assertGreaterEqual(wait, 1)
+
+        self.assertIsNone(lim.check("pdfedit:1.1.1.1", 2, 60.0))
+        self.assertIsNone(lim.check("pdfedit:1.1.1.1", 2, 60.0))
+        blocked = lim.check("pdfedit:1.1.1.1", 2, 60.0)
+        self.assertIsNotNone(blocked)
+        self.assertGreaterEqual(blocked, 1)
+
+    def test_session_settings_isolated_from_global(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = JobManager(jobs_root=Path(tmp))
+            mgr.save_settings({"ocr_dpi": 200}, session_id="a" * 32)
+            mgr.save_settings({"ocr_dpi": 150}, session_id="b" * 32)
+            self.assertEqual(mgr.load_settings(session_id="a" * 32)["ocr_dpi"], 200)
+            self.assertEqual(mgr.load_settings(session_id="b" * 32)["ocr_dpi"], 150)
+            self.assertEqual(mgr.load_settings(), {})
+
+    def test_origin_check_blocks_cross_origin_csrf(self) -> None:
+        from types import SimpleNamespace
+        from pdfmulti.web_app import _is_allowed_origin
+
+        same = SimpleNamespace(
+            client=SimpleNamespace(host="127.0.0.1"),
+            headers={"origin": "https://pdf.bangfikri.web.id", "host": "pdf.bangfikri.web.id"},
+        )
+        self.assertTrue(_is_allowed_origin(same))
+
+        cross = SimpleNamespace(
+            client=SimpleNamespace(host="127.0.0.1"),
+            headers={"origin": "https://evil.example", "host": "pdf.bangfikri.web.id"},
+        )
+        self.assertFalse(_is_allowed_origin(cross))
+
+        no_origin = SimpleNamespace(
+            client=SimpleNamespace(host="127.0.0.1"),
+            headers={"host": "pdf.bangfikri.web.id"},
+        )
+        self.assertTrue(_is_allowed_origin(no_origin))
+
 
 if __name__ == "__main__":
     unittest.main()

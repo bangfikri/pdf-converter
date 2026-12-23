@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 import xml.etree.ElementTree as ET
 
+_MAX_EPUB_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
 _STYLE_START = "/* pdfmulti-editor-style-start */"
 _STYLE_END = "/* pdfmulti-editor-style-end */"
 _STYLE_BLOCK_RE = re.compile(
@@ -183,7 +184,11 @@ def extract_epub_font_settings(epub_path: Path) -> dict[str, Any]:
 def _build_managed_css(font_cfg: dict[str, Any]) -> str:
     rules: list[str] = []
     family = str(font_cfg.get("font_family") or "").strip()
-    family = re.sub(r"[;{}<>]", "", family)
+    family = re.sub(r"/\*.*?\*/", "", family, flags=re.DOTALL)
+    family = family.replace("/*", "").replace("*/", "")
+    family = re.sub(r"url\s*\([^)]*\)", "", family, flags=re.IGNORECASE)
+    family = re.sub(r"@import\b", "", family, flags=re.IGNORECASE)
+    family = re.sub(r"[^A-Za-z0-9 ,\'\"_-]", "", family).strip()
     if family:
         rules.append(f"  font-family: {family} !important;")
     size_raw = font_cfg.get("font_size_em")
@@ -253,7 +258,24 @@ def _xml_escape(text: str) -> str:
         .replace("<", "&lt;")
         .replace(">", "&gt;")
         .replace('"', "&quot;")
+        .replace("'", "&#39;")
     )
+
+
+def _sanitize_chapter_href(href: str) -> str:
+    """Allow only safe local relative EPUB href targets (block javascript:/data:/external URLs)."""
+    cleaned = str(href or "#").strip()
+    if not cleaned:
+        return "#"
+    lower = cleaned.lower()
+    if (
+        ":" in cleaned.split("/", 1)[0].split("#", 1)[0]
+        or lower.startswith(("//", "\\", "javascript:", "data:", "vbscript:"))
+    ):
+        return "#"
+    if cleaned.startswith("/") or ".." in cleaned.split("#", 1)[0].split("/"):
+        return "#"
+    return cleaned
 
 
 def _update_nav_xhtml(nav_bytes: bytes, chapters: list[dict[str, Any]]) -> bytes:
@@ -262,7 +284,7 @@ def _update_nav_xhtml(nav_bytes: bytes, chapters: list[dict[str, Any]]) -> bytes
     items_html = []
     for ch in chapters:
         title = _xml_escape(str(ch.get("title") or "").strip())
-        href = _xml_escape(str(ch.get("href") or "#").strip() or "#")
+        href = _xml_escape(_sanitize_chapter_href(str(ch.get("href") or "#")))
         if not title:
             continue
         items_html.append(f'      <li><a href="{href}">{title}</a></li>')
@@ -293,7 +315,7 @@ def _update_ncx(ncx_bytes: bytes, title: Optional[str], chapters: Optional[list[
         order = 1
         for ch in chapters:
             ch_title = _xml_escape(str(ch.get("title") or "").strip())
-            href = _xml_escape(str(ch.get("href") or "#").strip() or "#")
+            href = _xml_escape(_sanitize_chapter_href(str(ch.get("href") or "#")))
             if not ch_title:
                 continue
             nav_points.append(
@@ -306,7 +328,7 @@ def _update_ncx(ncx_bytes: bytes, title: Optional[str], chapters: Optional[list[
         new_map = "<navMap>\n" + "\n".join(nav_points) + "\n  </navMap>"
         text = re.sub(
             r"<navMap\b[^>]*>.*?</navMap>",
-            new_map,
+            lambda _m: new_map,
             text,
             count=1,
             flags=re.DOTALL | re.IGNORECASE,
@@ -351,6 +373,9 @@ def update_epub(
         raise FileNotFoundError(f"File EPUB tidak ditemukan: {epub_path}")
 
     with zipfile.ZipFile(epub_path, "r") as zf:
+        total_uncompressed = sum(max(0, info.file_size) for info in zf.infolist())
+        if total_uncompressed > _MAX_EPUB_UNCOMPRESSED_BYTES:
+            raise ValueError("Ukuran isi arsip EPUB melebihi batas maksimum yang diizinkan.")
         entries: dict[str, bytes] = {info.filename: zf.read(info.filename) for info in zf.infolist()}
         entry_order = [info.filename for info in zf.infolist()]
         opf_path = _find_opf_path(zf)

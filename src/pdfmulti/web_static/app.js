@@ -112,7 +112,7 @@
         { label: "LZ4 (XTCZ)", ok: deps.lz4 },
       ];
       $("depPills").innerHTML = items
-        .map((it) => `<span class="pill ${it.ok ? "ok" : "warn"}">${it.ok ? "✓" : "!"} ${it.label}</span>`)
+        .map((it) => `<span class="pill ${it.ok ? "ok" : "warn"}">${it.ok ? "✓" : "!"} ${escapeHtml(it.label)}</span>`)
         .join("");
       applyDefaults(data.defaults || {});
       resetSection3Form();
@@ -531,7 +531,8 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   // Submit conversion job
@@ -600,7 +601,7 @@
     } catch (err) {
       $("progressCard").classList.add("hidden");
       $("resultsCard").classList.remove("hidden");
-    renderSubmittedOptions(job.options);
+      renderSubmittedOptions(null);
       $("errorBanner").textContent = err.message || "Terjadi kesalahan saat mengunggah.";
       $("errorBanner").classList.remove("hidden");
       updateCtaState();
@@ -756,7 +757,7 @@
           `Blok center: ${st.center_image_blocks ?? 0}`,
           ...(durationSec !== null ? [`Durasi: ${formatDuration(durationSec)}`] : []),
         ]
-          .map((t) => `<span class="stat-badge">${t}</span>`)
+          .map((t) => `<span class="stat-badge">${escapeHtml(t)}</span>`)
           .join("");
 
         const downloads = (s.formats || [])

@@ -258,11 +258,12 @@ class OCREngine:
             return set()
 
     def resolve_languages(self) -> str:
-        """Select requested languages that are actually installed."""
+        """Select requested languages that are actually installed (strictly validated)."""
+        safe_lang = self.languages.strip() if re.fullmatch(r"[a-zA-Z]{2,4}(?:\+[a-zA-Z]{2,4})*", self.languages.strip()) else "eng+ind"
         installed = self.available_languages()
         if not installed:
-            return self.languages
-        requested = [lang.strip() for lang in self.languages.split("+") if lang.strip()]
+            return safe_lang
+        requested = [lang.strip() for lang in safe_lang.split("+") if lang.strip()]
         matched = [lang for lang in requested if lang in installed]
         if matched:
             if len(matched) < len(requested):
@@ -276,11 +277,11 @@ class OCREngine:
         if "eng" in installed:
             self.logger.warning(
                 "Bahasa OCR '%s' tidak tersedia; fallback ke 'eng'.",
-                self.languages,
+                safe_lang,
             )
             return "eng"
         fallback = sorted(installed - {"osd"})
-        return fallback[0] if fallback else self.languages
+        return fallback[0] if fallback else "eng"
 
     def run_on_image(
         self,

@@ -15,10 +15,12 @@ import uuid
 import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+import secrets
 from typing import Any, Optional
 
 from .config import ConfigManager
@@ -39,12 +41,32 @@ def resolve_jobs_dir(jobs_dir: Optional[Any] = None) -> Path:
     return DEFAULT_JOBS_DIR.resolve()
 MAX_STORED_LOGS = 80
 _JOB_ID_RE = re.compile(r"^[a-f0-9]{8,32}$")
+_SESSION_COOKIE_NAME = "pdf2ebook_sid"
+_SESSION_ID_RE = re.compile(r"^[a-f0-9]{24,64}$")
+_OCR_LANG_RE = re.compile(r"^[a-zA-Z]{2,4}(?:\+[a-zA-Z]{2,4})*$")
+_ALLOWED_COVER_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 DEFAULT_MAX_CONCURRENT_JOBS = int(os.environ.get("WEB_MAX_CONCURRENT_JOBS", "4") or "4")
 DEFAULT_JOB_TTL_SECONDS = int(os.environ.get("WEB_JOB_TTL_SECONDS", "3600") or "3600")
 DEFAULT_CLEANUP_INTERVAL_SECONDS = 600
 SESSION_SUBMIT_COOLDOWN_SECONDS = int(os.environ.get("WEB_SESSION_COOLDOWN_SECONDS", "60") or "60")
 SESSION_MAX_ACTIVE_PDFS = int(os.environ.get("WEB_SESSION_MAX_ACTIVE_PDFS", "5") or "5")
 SESSION_MAX_HISTORY_JOBS = int(os.environ.get("WEB_SESSION_MAX_HISTORY_JOBS", "10") or "10")
+MAX_PDF_UPLOAD_BYTES = int(os.environ.get("WEB_MAX_PDF_BYTES", str(50 * 1024 * 1024)) or str(50 * 1024 * 1024))
+MAX_TOTAL_UPLOAD_BYTES = int(os.environ.get("WEB_MAX_TOTAL_UPLOAD_BYTES", str(100 * 1024 * 1024)) or str(100 * 1024 * 1024))
+MAX_COVER_UPLOAD_BYTES = int(os.environ.get("WEB_MAX_COVER_BYTES", str(10 * 1024 * 1024)) or str(10 * 1024 * 1024))
+MAX_JOB_AUTO_RETRIES = int(os.environ.get("WEB_MAX_JOB_AUTO_RETRIES", "2") or "2")
+PDF_EDIT_MAX_PER_MINUTE = int(os.environ.get("WEB_PDF_EDIT_MAX_PER_MIN", "30") or "30")
+TRUSTED_PROXIES = {
+    ip.strip()
+    for ip in os.environ.get("WEB_TRUSTED_PROXIES", "127.0.0.1,::1").split(",")
+    if ip.strip()
+}
+ALLOWED_ORIGINS = {
+    o.strip().rstrip("/").lower()
+    for o in os.environ.get("WEB_ALLOWED_ORIGINS", "").split(",")
+    if o.strip()
+}
+_WEB_LOG = logging.getLogger("pdfmulti.web")
 _APP_START_TIME = time.time()
 SETTINGS_FILENAME = "_web_settings.json"
 LAYOUT_SETTING_KEYS = (
@@ -300,6 +322,14 @@ def parse_formats_option(raw_formats: Any) -> list[str]:
     return ordered or ["epub"]
 
 
+def sanitize_ocr_languages(raw: Any, default: str = "eng+ind") -> str:
+    """Validate OCR language specification to prevent unexpected CLI arguments."""
+    cleaned = str(raw or "").strip()
+    if cleaned and _OCR_LANG_RE.match(cleaned):
+        return cleaned
+    return default
+
+
 def build_config_overrides_from_options(
     options: dict[str, Any],
     external_cover_path: Optional[Path] = None,
@@ -335,7 +365,7 @@ def build_config_overrides_from_options(
         },
         "ocr": {
             "enabled": _as_bool(options.get("ocr_enabled"), True),
-            "languages": str(options.get("ocr_languages") or "eng+ind").strip() or "eng+ind",
+            "languages": sanitize_ocr_languages(options.get("ocr_languages"), default="eng+ind"),
             "dpi": _as_int(options.get("ocr_dpi"), 300),
             "min_ocr_confidence": _as_float(options.get("min_ocr_confidence"), 40.0),
             "mask_embedded_images": _as_bool(options.get("mask_embedded_images"), True),
@@ -352,21 +382,97 @@ def compute_session_id(client_ip: str, user_agent: str) -> str:
     return hashlib.sha256(f"{ip}|{ua}".encode("utf-8")).hexdigest()[:24]
 
 
-def get_request_session_id(request: Any) -> str:
-    """Derive session ID from proxy-aware client IP and User-Agent headers."""
+def get_trusted_client_ip(request: Any, trusted_proxies: Optional[set[str]] = None) -> str:
+    """Resolve client IP, trusting forwarding headers only from explicitly trusted proxies."""
+    proxies = TRUSTED_PROXIES if trusted_proxies is None else trusted_proxies
     headers = getattr(request, "headers", None) or {}
-    cf_ip = headers.get("cf-connecting-ip", "")
-    xff = headers.get("x-forwarded-for", "")
-    if cf_ip:
-        client_ip = cf_ip.strip()
-    elif xff:
-        client_ip = xff.split(",")[0].strip()
-    elif getattr(request, "client", None) and getattr(request.client, "host", None):
-        client_ip = str(request.client.host)
-    else:
-        client_ip = "unknown"
+    peer_ip = ""
+    if getattr(request, "client", None) and getattr(request.client, "host", None):
+        peer_ip = str(request.client.host).strip()
+
+    if peer_ip and peer_ip in proxies:
+        cf_ip = headers.get("cf-connecting-ip", "")
+        if cf_ip and cf_ip.strip():
+            return cf_ip.strip()
+        xff = headers.get("x-forwarded-for", "")
+        if xff:
+            first = xff.split(",")[0].strip()
+            if first:
+                return first
+    return peer_ip or "unknown"
+
+
+def get_request_session_id(request: Any) -> str:
+    """Return session ID from request.state, opaque HttpOnly cookie, or proxy-aware IP+UA hash."""
+    state = getattr(request, "state", None)
+    state_sid = str(getattr(state, "session_id", "") or "").strip().lower()
+    if state_sid and _SESSION_ID_RE.match(state_sid):
+        return state_sid
+    cookies = getattr(request, "cookies", None) or {}
+    cookie_sid = str(cookies.get(_SESSION_COOKIE_NAME) or "").strip().lower()
+    if cookie_sid and _SESSION_ID_RE.match(cookie_sid):
+        return cookie_sid
+    headers = getattr(request, "headers", None) or {}
+    client_ip = get_trusted_client_ip(request)
     ua = headers.get("user-agent", "unknown")
     return compute_session_id(client_ip, ua)
+
+
+class IpRateLimiter:
+    """Lightweight in-memory per-IP sliding-window rate limiter with bounded memory."""
+
+    def __init__(self, max_keys: int = 4096):
+        self.max_keys = max(64, int(max_keys))
+        self._hits: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def check(self, key: str, limit: int, window_seconds: float) -> Optional[int]:
+        """Record an attempt if allowed; return retry-after seconds if blocked, else None."""
+        if limit <= 0 or window_seconds <= 0:
+            return None
+        now = time.monotonic()
+        cutoff = now - float(window_seconds)
+        with self._lock:
+            if len(self._hits) >= self.max_keys and key not in self._hits:
+                # Evict oldest idle entries
+                stale_keys = [k for k, dq in self._hits.items() if not dq or dq[-1] <= cutoff]
+                for k in stale_keys:
+                    self._hits.pop(k, None)
+                if len(self._hits) >= self.max_keys:
+                    oldest_key = next(iter(self._hits))
+                    self._hits.pop(oldest_key, None)
+
+            dq = self._hits.setdefault(key, deque())
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                retry_after = max(1, int(round(window_seconds - (now - dq[0]))))
+                return retry_after
+            dq.append(now)
+            return None
+
+    def peek_cooldown(self, key: str, cooldown_seconds: float) -> Optional[int]:
+        """Return remaining cooldown seconds without recording a new attempt."""
+        if cooldown_seconds <= 0:
+            return None
+        now = time.monotonic()
+        with self._lock:
+            dq = self._hits.get(key)
+            if not dq:
+                return None
+            elapsed = now - dq[-1]
+            if elapsed < cooldown_seconds:
+                return max(1, int(round(cooldown_seconds - elapsed)))
+            return None
+
+    def mark(self, key: str, window_seconds: float = 120.0) -> None:
+        now = time.monotonic()
+        cutoff = now - float(window_seconds)
+        with self._lock:
+            dq = self._hits.setdefault(key, deque())
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            dq.append(now)
 
 
 @dataclass
@@ -389,6 +495,7 @@ class JobRecord:
     cancel_requested: bool = False
     session_id: str = ""
     worker_pid: Optional[int] = None
+    retry_count: int = 0
     logs: list[str] = field(default_factory=list)
     books: list[dict[str, Any]] = field(default_factory=list)
     summaries: list[dict[str, Any]] = field(default_factory=list)
@@ -408,6 +515,7 @@ class JobRecord:
             "cancel_requested": self.cancel_requested,
             "session_id": self.session_id,
             "worker_pid": self.worker_pid,
+            "retry_count": self.retry_count,
             "external_cover_filename": self.external_cover_path.name if self.external_cover_path else "",
             "options": dict(self.options) if isinstance(self.options, dict) else {},
             "logs": list(self.logs[-MAX_STORED_LOGS:]),
@@ -485,6 +593,7 @@ class JobManager:
         self._last_cleanup = 0.0
         self._cleanup_started = False
         self._shutting_down = False
+        self._session_settings: dict[str, dict[str, Any]] = {}
 
     def _ensure_executor(self) -> ThreadPoolExecutor:
         with self._lock:
@@ -507,8 +616,14 @@ class JobManager:
     def settings_path(self) -> Path:
         return self.jobs_root / SETTINGS_FILENAME
 
-    def load_settings(self) -> dict[str, Any]:
-        """Load last-saved Section 3 layout/text/OCR settings from disk."""
+    def load_settings(self, session_id: Optional[str] = None) -> dict[str, Any]:
+        """Load last-saved Section 3 layout/text/OCR settings (per-session in memory, or global on disk)."""
+        if session_id:
+            with self._lock:
+                stored = self._session_settings.get(session_id)
+                if stored is not None:
+                    return dict(stored)
+            return {}
         if not self.settings_path.exists():
             return {}
         try:
@@ -519,11 +634,20 @@ class JobManager:
         except Exception:
             return {}
 
-    def save_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Atomically persist Section 3 layout/text/OCR settings to disk (shared across browsers & workers)."""
+    def save_settings(self, payload: dict[str, Any], session_id: Optional[str] = None) -> dict[str, Any]:
+        """Persist Section 3 layout/text/OCR settings safely (isolated per session for public web)."""
         if not isinstance(payload, dict):
-            return self.load_settings()
+            return self.load_settings(session_id=session_id)
         cleaned = {k: payload[k] for k in LAYOUT_SETTING_KEYS if k in payload}
+        if "ocr_languages" in cleaned:
+            cleaned["ocr_languages"] = sanitize_ocr_languages(cleaned["ocr_languages"])
+        if session_id:
+            with self._lock:
+                if session_id not in self._session_settings and len(self._session_settings) >= 256:
+                    oldest_key = next(iter(self._session_settings))
+                    self._session_settings.pop(oldest_key, None)
+                self._session_settings[session_id] = dict(cleaned)
+            return cleaned
         try:
             self.jobs_root.mkdir(parents=True, exist_ok=True)
             tmp_path = self.jobs_root / f".settings.{os.getpid()}.{threading.get_ident()}.tmp"
@@ -562,10 +686,16 @@ class JobManager:
         external_cover_path: Optional[Path] = None
         if cover_name and "/" not in cover_name and "\\" not in cover_name and ".." not in cover_name:
             candidate_cover = job_dir / cover_name
-            if candidate_cover.exists() and candidate_cover.is_file():
-                external_cover_path = candidate_cover
+            try:
+                candidate_cover.resolve().relative_to(job_dir.resolve())
+                if candidate_cover.exists() and candidate_cover.is_file():
+                    external_cover_path = candidate_cover
+            except ValueError:
+                external_cover_path = None
         raw_worker_pid = data.get("worker_pid")
         worker_pid = int(raw_worker_pid) if isinstance(raw_worker_pid, int) and raw_worker_pid > 0 else None
+        raw_retry = data.get("retry_count")
+        retry_count = max(0, int(raw_retry)) if isinstance(raw_retry, int) else 0
         return JobRecord(
             job_id=job_id,
             job_dir=job_dir,
@@ -583,6 +713,7 @@ class JobManager:
             cancel_requested=bool(data.get("cancel_requested", False)) or self._cancel_marker_path(job_dir).exists(),
             session_id=str(data.get("session_id") or ""),
             worker_pid=worker_pid,
+            retry_count=retry_count,
             logs=list(data.get("logs") or []),
             books=list(data.get("books") or []),
             summaries=list(data.get("summaries") or []),
@@ -597,7 +728,7 @@ class JobManager:
         options: dict[str, Any],
         session_id: str = "",
     ) -> JobRecord:
-        job_id = uuid.uuid4().hex[:12]
+        job_id = uuid.uuid4().hex
         job_dir = self.jobs_root / job_id
         input_dir = job_dir / "input"
         output_dir = job_dir / "output"
@@ -705,12 +836,25 @@ class JobManager:
                 self.save_status(rec)
                 continue
 
+            if rec.retry_count >= MAX_JOB_AUTO_RETRIES:
+                rec.status = "failed"
+                rec.stage = "Job dihentikan setelah beberapa kali restart/crash."
+                rec.error = (
+                    f"Proses terhenti berulang kali ({rec.retry_count}/{MAX_JOB_AUTO_RETRIES} percobaan ulang). "
+                    "Periksa ukuran atau struktur file PDF sebelum mencoba lagi."
+                )
+                rec.worker_pid = None
+                rec.finished_at = time.time()
+                self.save_status(rec)
+                continue
+
             if rec.output_dir.exists():
                 shutil.rmtree(rec.output_dir, ignore_errors=True)
             rec.output_dir.mkdir(parents=True, exist_ok=True)
 
+            rec.retry_count += 1
             rec.status = "queued"
-            rec.stage = "Server di-restart — menjadwalkan ulang otomatis..."
+            rec.stage = f"Server di-restart — menjadwalkan ulang otomatis ({rec.retry_count}/{MAX_JOB_AUTO_RETRIES})..."
             rec.current = 0
             rec.progress_pct = 0
             rec.error = ""
@@ -719,7 +863,10 @@ class JobManager:
             rec.outputs = []
             rec.finished_at = None
             rec.worker_pid = my_pid
-            rec.logs.append(f"{now_label} | INFO | Server di-restart, job dijadwalkan ulang otomatis.")
+            rec.logs.append(
+                f"{now_label} | INFO | Server di-restart, job dijadwalkan ulang otomatis "
+                f"(percobaan {rec.retry_count}/{MAX_JOB_AUTO_RETRIES})."
+            )
 
             with self._lock:
                 self._jobs[rec.job_id] = rec
@@ -1238,7 +1385,6 @@ def get_server_stats(job_ttl_seconds: int = DEFAULT_JOB_TTL_SECONDS) -> dict[str
             pass
 
     return {
-        "hostname": socket.gethostname(),
         "cpu_cores": cpu_cores,
         "cpu_load_1m": load_1m,
         "cpu_load_5m": load_5m,
@@ -1252,6 +1398,46 @@ def get_server_stats(job_ttl_seconds: int = DEFAULT_JOB_TTL_SECONDS) -> dict[str
         "system_uptime_seconds": sys_uptime,
         "job_ttl_seconds": max(0, int(job_ttl_seconds)),
     }
+
+
+def _is_https_request(request: Any) -> bool:
+    url = getattr(request, "url", None)
+    if url is not None and getattr(url, "scheme", "") == "https":
+        return True
+    headers = getattr(request, "headers", None) or {}
+    peer_ip = ""
+    if getattr(request, "client", None) and getattr(request.client, "host", None):
+        peer_ip = str(request.client.host).strip()
+    if peer_ip in TRUSTED_PROXIES:
+        return str(headers.get("x-forwarded-proto") or "").strip().lower() == "https"
+    return False
+
+
+def _is_allowed_origin(request: Any) -> bool:
+    """Validate Origin header on state-changing requests to mitigate cross-origin CSRF."""
+    headers = getattr(request, "headers", None) or {}
+    origin = str(headers.get("origin") or "").strip()
+    if not origin:
+        return True
+    origin_lower = origin.rstrip("/").lower()
+    if ALLOWED_ORIGINS and origin_lower in ALLOWED_ORIGINS:
+        return True
+    from urllib.parse import urlparse
+
+    parsed = urlparse(origin)
+    origin_host = (parsed.netloc or "").strip().lower()
+    if not origin_host:
+        return False
+
+    peer_ip = ""
+    if getattr(request, "client", None) and getattr(request.client, "host", None):
+        peer_ip = str(request.client.host).strip()
+    expected_hosts = {str(headers.get("host") or "").strip().lower()}
+    if peer_ip in TRUSTED_PROXIES:
+        xfh = str(headers.get("x-forwarded-host") or "").split(",")[0].strip().lower()
+        if xfh:
+            expected_hosts.add(xfh)
+    return origin_host in expected_hosts
 
 
 def create_app():
@@ -1268,6 +1454,45 @@ def create_app():
         ) from exc
 
     job_manager = JobManager()
+    convert_ip_limiter = IpRateLimiter()
+    pdf_edit_ip_limiter = IpRateLimiter()
+
+    def _ensure_job_owner(rec: JobRecord, request: Request) -> None:
+        session_id = get_request_session_id(request)
+        if not rec.session_id or rec.session_id != session_id:
+            raise HTTPException(status_code=403, detail="Tidak diizinkan mengakses job milik session lain.")
+
+    async def _read_upload_limited(upload: Any, max_bytes: int, label: str = "file") -> bytes:
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            while True:
+                chunk = await upload.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    max_mb = max(1, round(max_bytes / (1024 * 1024)))
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Ukuran {label} melebihi batas maksimum ({max_mb} MB).",
+                    )
+                chunks.append(chunk)
+        finally:
+            try:
+                await upload.close()
+            except Exception:
+                pass
+        return b"".join(chunks)
+
+    def _check_pdf_editor_rate_limit(request: Request) -> None:
+        client_ip = get_trusted_client_ip(request)
+        retry_after = pdf_edit_ip_limiter.check(f"pdfedit:{client_ip}", PDF_EDIT_MAX_PER_MINUTE, 60.0)
+        if retry_after is not None:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Terlalu banyak permintaan editor PDF. Coba lagi dalam {retry_after} detik.",
+            )
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -1285,14 +1510,57 @@ def create_app():
         lifespan=lifespan,
     )
 
+    @app.middleware("http")
+    async def security_and_session_middleware(request: Request, call_next):
+        if request.method in ("POST", "PUT", "PATCH", "DELETE") and not _is_allowed_origin(request):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Permintaan lintas-origin (CSRF) ditolak."},
+            )
+
+        existing_sid = str(request.cookies.get(_SESSION_COOKIE_NAME) or "").strip().lower()
+        new_sid: Optional[str] = None
+        if not (existing_sid and _SESSION_ID_RE.match(existing_sid)):
+            path = request.url.path
+            if path == "/" or path.startswith("/api/"):
+                new_sid = secrets.token_hex(16)
+                request.state.session_id = new_sid
+
+        response = await call_next(request)
+
+        if new_sid is not None:
+            response.set_cookie(
+                key=_SESSION_COOKIE_NAME,
+                value=new_sid,
+                httponly=True,
+                samesite="lax",
+                secure=_is_https_request(request),
+                path="/",
+                max_age=max(3600, job_manager.job_ttl_seconds or 86400),
+            )
+
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "same-origin")
+        response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+        )
+        if _is_https_request(request):
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        return response
+
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(_request: Request, exc: Exception):
+        _WEB_LOG.exception("Unhandled server exception: %s", exc)
         return JSONResponse(
             status_code=500,
-            content={"detail": f"Terjadi kesalahan server: {type(exc).__name__}: {exc}"},
+            content={"detail": "Terjadi kesalahan internal pada server."},
         )
 
     @app.get("/")
@@ -1351,7 +1619,6 @@ def create_app():
         jobs = job_manager.list_jobs()
         stats["active_jobs"] = sum(1 for j in jobs if j.get("status") == "running")
         stats["queued_jobs"] = sum(1 for j in jobs if j.get("status") == "queued")
-        stats["total_jobs"] = len(jobs)
         return stats
 
     @app.post("/api/convert")
@@ -1392,6 +1659,16 @@ def create_app():
             raise HTTPException(status_code=400, detail="Tidak ada file .pdf valid yang diunggah.")
 
         session_id = get_request_session_id(request)
+        client_ip = get_trusted_client_ip(request)
+        ip_wait = convert_ip_limiter.peek_cooldown(f"convert:{client_ip}", SESSION_SUBMIT_COOLDOWN_SECONDS)
+        if ip_wait is not None:
+            raise HTTPException(
+                status_code=429,
+                detail=(
+                    f"Terlalu cepat: maksimal 1x submit per menit. "
+                    f"Tunggu {ip_wait} detik lagi sebelum mengirim konversi baru."
+                ),
+            )
         limit_error = job_manager.check_session_limits(session_id, incoming_pdf_count=valid_pdf_count)
         if limit_error:
             raise HTTPException(status_code=429, detail=limit_error)
@@ -1400,70 +1677,105 @@ def create_app():
         rec = job_manager.create_job(formats=formats, options=parsed_options, session_id=session_id)
 
         saved_pdfs = 0
-        for upload in pdfs:
-            filename = getattr(upload, "filename", "") or ""
-            if not filename:
-                continue
-            fname = safe_output_filename(filename, fallback=f"doc_{saved_pdfs + 1}.pdf")
-            if not fname.lower().endswith(".pdf"):
-                continue
-            dest = rec.input_dir / fname
-            with dest.open("wb") as fh:
-                while True:
-                    chunk = await upload.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-            await upload.close()
-            saved_pdfs += 1
+        total_bytes = 0
+        try:
+            for upload in pdfs:
+                filename = getattr(upload, "filename", "") or ""
+                if not filename:
+                    continue
+                fname = safe_output_filename(filename, fallback=f"doc_{saved_pdfs + 1}.pdf")
+                if not fname.lower().endswith(".pdf"):
+                    continue
+                dest = rec.input_dir / fname
+                file_bytes = 0
+                with dest.open("wb") as fh:
+                    while True:
+                        chunk = await upload.read(65536)
+                        if not chunk:
+                            break
+                        file_bytes += len(chunk)
+                        total_bytes += len(chunk)
+                        if file_bytes > MAX_PDF_UPLOAD_BYTES:
+                            max_mb = max(1, round(MAX_PDF_UPLOAD_BYTES / (1024 * 1024)))
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"Ukuran file PDF melebihi batas maksimum ({max_mb} MB).",
+                            )
+                        if total_bytes > MAX_TOTAL_UPLOAD_BYTES:
+                            max_tot_mb = max(1, round(MAX_TOTAL_UPLOAD_BYTES / (1024 * 1024)))
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"Total ukuran upload melebihi batas maksimum ({max_tot_mb} MB).",
+                            )
+                        fh.write(chunk)
+                await upload.close()
+                saved_pdfs += 1
 
-        if saved_pdfs == 0:
+            if saved_pdfs == 0:
+                job_manager.delete(rec.job_id)
+                raise HTTPException(status_code=400, detail="Tidak ada file .pdf valid yang diunggah.")
+
+            cover = form.get("cover")
+            if cover is not None and hasattr(cover, "read") and getattr(cover, "filename", ""):
+                cover_name = safe_output_filename(getattr(cover, "filename", "cover.jpg"), fallback="cover.jpg")
+                if Path(cover_name).suffix.lower() not in _ALLOWED_COVER_EXTS:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Format cover harus JPG, PNG, WebP, atau GIF.",
+                    )
+                cover_dest = rec.job_dir / f"external_{cover_name}"
+                cover_bytes = 0
+                with cover_dest.open("wb") as fh:
+                    while True:
+                        chunk = await cover.read(65536)
+                        if not chunk:
+                            break
+                        cover_bytes += len(chunk)
+                        if cover_bytes > MAX_COVER_UPLOAD_BYTES:
+                            max_cov_mb = max(1, round(MAX_COVER_UPLOAD_BYTES / (1024 * 1024)))
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"Ukuran cover melebihi batas maksimum ({max_cov_mb} MB).",
+                            )
+                        fh.write(chunk)
+                await cover.close()
+                if cover_dest.stat().st_size > 0:
+                    rec.external_cover_path = cover_dest
+                    job_manager.save_status(rec)
+        except Exception:
             job_manager.delete(rec.job_id)
-            raise HTTPException(status_code=400, detail="Tidak ada file .pdf valid yang diunggah.")
+            raise
 
-        cover = form.get("cover")
-        if cover is not None and hasattr(cover, "read") and getattr(cover, "filename", ""):
-            cover_name = safe_output_filename(getattr(cover, "filename", "cover.jpg"), fallback="cover.jpg")
-            cover_dest = rec.job_dir / f"external_{cover_name}"
-            with cover_dest.open("wb") as fh:
-                while True:
-                    chunk = await cover.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-            await cover.close()
-            if cover_dest.stat().st_size > 0:
-                rec.external_cover_path = cover_dest
-                job_manager.save_status(rec)
-
+        convert_ip_limiter.mark(f"convert:{client_ip}", window_seconds=max(120.0, float(SESSION_SUBMIT_COOLDOWN_SECONDS) * 2))
         job_manager.enqueue(rec.job_id)
         return JSONResponse(status_code=202, content={"job_id": rec.job_id, "status": rec.status})
 
     @app.post("/api/pdf/inspect")
     async def inspect_pdf_endpoint(request: Request):
+        _check_pdf_editor_rate_limit(request)
         form = await request.form()
         pdf_file = form.get("file")
         if pdf_file is None or not hasattr(pdf_file, "read"):
             raise HTTPException(status_code=400, detail="File PDF wajib diunggah.")
-        data = await pdf_file.read()
-        await pdf_file.close()
+        data = await _read_upload_limited(pdf_file, MAX_PDF_UPLOAD_BYTES, "PDF")
         if not data:
             raise HTTPException(status_code=400, detail="File PDF kosong.")
         try:
             info = inspect_pdf_bytes(data)
-            info["filename"] = getattr(pdf_file, "filename", "dokumen.pdf") or "dokumen.pdf"
+            info["filename"] = safe_output_filename(getattr(pdf_file, "filename", "dokumen.pdf") or "dokumen.pdf")
             return info
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Gagal membaca PDF: {exc}") from exc
+            _WEB_LOG.warning("inspect_pdf failed: %s", exc)
+            raise HTTPException(status_code=400, detail="Gagal membaca file PDF. Pastikan file valid.") from exc
 
     @app.post("/api/pdf/preview")
     async def preview_pdf_page_endpoint(request: Request):
+        _check_pdf_editor_rate_limit(request)
         form = await request.form()
         pdf_file = form.get("file")
         if pdf_file is None or not hasattr(pdf_file, "read"):
             raise HTTPException(status_code=400, detail="File PDF wajib diunggah.")
-        data = await pdf_file.read()
-        await pdf_file.close()
+        data = await _read_upload_limited(pdf_file, MAX_PDF_UPLOAD_BYTES, "PDF")
         if not data:
             raise HTTPException(status_code=400, detail="File PDF kosong.")
         try:
@@ -1485,17 +1797,18 @@ def create_app():
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Gagal merender preview halaman PDF: {exc}") from exc
+            _WEB_LOG.warning("preview_pdf failed: %s", exc)
+            raise HTTPException(status_code=500, detail="Gagal merender preview halaman PDF.") from exc
 
     @app.post("/api/pdf/edit")
     async def edit_pdf_endpoint(request: Request):
+        _check_pdf_editor_rate_limit(request)
         form = await request.form()
         pdf_file = form.get("file")
         if pdf_file is None or not hasattr(pdf_file, "read"):
             raise HTTPException(status_code=400, detail="File PDF wajib diunggah.")
         raw_name = getattr(pdf_file, "filename", "dokumen.pdf") or "dokumen.pdf"
-        data = await pdf_file.read()
-        await pdf_file.close()
+        data = await _read_upload_limited(pdf_file, MAX_PDF_UPLOAD_BYTES, "PDF")
         if not data:
             raise HTTPException(status_code=400, detail="File PDF kosong.")
 
@@ -1523,7 +1836,8 @@ def create_app():
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Gagal mengedit PDF: {exc}") from exc
+            _WEB_LOG.warning("edit_pdf failed: %s", exc)
+            raise HTTPException(status_code=500, detail="Gagal memproses edit PDF.") from exc
 
         stem = Path(raw_name).stem or "dokumen"
         out_name = safe_output_filename(f"{stem}_edited.pdf", fallback="dokumen_edited.pdf")
@@ -1542,19 +1856,21 @@ def create_app():
         )
 
     @app.get("/api/settings")
-    def get_settings():
-        return {"settings": job_manager.load_settings()}
+    def get_settings(request: Request):
+        session_id = get_request_session_id(request)
+        return {"settings": job_manager.load_settings(session_id=session_id)}
 
     @app.put("/api/settings")
     async def update_settings(request: Request):
         try:
             body = await request.json()
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Format JSON pengaturan tidak valid: {exc}") from exc
+            raise HTTPException(status_code=400, detail="Format JSON pengaturan tidak valid.") from exc
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="Body pengaturan harus berupa objek JSON.")
         payload = body.get("settings") if isinstance(body.get("settings"), dict) else body
-        saved = job_manager.save_settings(payload)
+        session_id = get_request_session_id(request)
+        saved = job_manager.save_settings(payload, session_id=session_id)
         return {"settings": saved}
 
     @app.get("/api/jobs")
@@ -1586,24 +1902,30 @@ def create_app():
         return result
 
     @app.get("/api/jobs/{job_id}")
-    def get_job(job_id: str):
+    def get_job(job_id: str, request: Request):
         rec = job_manager.get(job_id)
         if rec is None:
             raise HTTPException(status_code=404, detail="Job konversi tidak ditemukan.")
+        _ensure_job_owner(rec, request)
         return rec.to_dict()
 
     @app.post("/api/jobs/{job_id}/cancel")
-    def cancel_job(job_id: str):
+    def cancel_job(job_id: str, request: Request):
+        existing = job_manager.get(job_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Job konversi tidak ditemukan.")
+        _ensure_job_owner(existing, request)
         rec = job_manager.cancel_job(job_id)
         if rec is None:
             raise HTTPException(status_code=404, detail="Job konversi tidak ditemukan.")
         return rec.to_dict()
 
     @app.get("/api/jobs/{job_id}/inspect/{filename}")
-    def inspect_file(job_id: str, filename: str):
+    def inspect_file(job_id: str, filename: str, request: Request):
         rec = job_manager.get(job_id)
         if rec is None:
             raise HTTPException(status_code=404, detail="Job konversi tidak ditemukan.")
+        _ensure_job_owner(rec, request)
         target = resolve_job_file(rec.output_dir, filename)
         if target is None or not target.exists():
             raise HTTPException(status_code=404, detail="File hasil tidak ditemukan.")
@@ -1626,10 +1948,11 @@ def create_app():
         return info
 
     @app.get("/api/jobs/{job_id}/cover/{filename}")
-    def get_epub_cover(job_id: str, filename: str):
+    def get_epub_cover(job_id: str, filename: str, request: Request):
         rec = job_manager.get(job_id)
         if rec is None:
             raise HTTPException(status_code=404, detail="Job konversi tidak ditemukan.")
+        _ensure_job_owner(rec, request)
         target = resolve_job_file(rec.output_dir, filename)
         if target is None or not target.exists() or target.suffix.lower() != ".epub":
             raise HTTPException(status_code=404, detail="File EPUB tidak ditemukan.")
@@ -1644,18 +1967,21 @@ def create_app():
         rec = job_manager.get(job_id)
         if rec is None:
             raise HTTPException(status_code=404, detail="Job konversi tidak ditemukan.")
+        _ensure_job_owner(rec, request)
         target = resolve_job_file(rec.output_dir, filename)
         if target is None or not target.exists() or target.suffix.lower() != ".epub":
             raise HTTPException(status_code=404, detail="File EPUB tidak ditemukan.")
 
         form = await request.form()
         raw_payload = str(form.get("payload") or "{}")
+        if len(raw_payload) > 256 * 1024:
+            raise HTTPException(status_code=413, detail="Ukuran payload metadata terlalu besar.")
         try:
             payload = json.loads(raw_payload) if raw_payload else {}
             if not isinstance(payload, dict):
                 payload = {}
         except json.JSONDecodeError as exc:
-            raise HTTPException(status_code=400, detail=f"Format JSON tidak valid: {exc}") from exc
+            raise HTTPException(status_code=400, detail="Format JSON tidak valid.") from exc
 
         metadata = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else None
         chapters = payload.get("chapters") if isinstance(payload.get("chapters"), list) else None
@@ -1666,8 +1992,9 @@ def create_app():
         cover = form.get("cover")
         if cover is not None and hasattr(cover, "read") and getattr(cover, "filename", ""):
             cover_filename = safe_output_filename(getattr(cover, "filename", "cover.jpg"), fallback="cover.jpg")
-            cover_bytes = await cover.read()
-            await cover.close()
+            if Path(cover_filename).suffix.lower() not in _ALLOWED_COVER_EXTS:
+                raise HTTPException(status_code=400, detail="Format cover harus JPG, PNG, WebP, atau GIF.")
+            cover_bytes = await _read_upload_limited(cover, MAX_COVER_UPLOAD_BYTES, "gambar cover")
 
         try:
             res = update_epub(
@@ -1678,8 +2005,19 @@ def create_app():
                 cover_bytes=cover_bytes if cover_bytes else None,
                 cover_filename=cover_filename,
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
-            raise HTTPException(status_code=500, detail=f"Gagal memperbarui EPUB: {exc}") from exc
+            _WEB_LOG.warning("edit_epub failed: %s", exc)
+            raise HTTPException(status_code=500, detail="Gagal memperbarui file EPUB.") from exc
+
+        # Invalidate cached ZIP archive so next download-all reflects edited EPUB
+        stale_zip = rec.job_dir / f"hasil_konversi_{job_id}.zip"
+        if stale_zip.exists():
+            try:
+                stale_zip.unlink()
+            except OSError:
+                pass
 
         # Update stored size_bytes in job outputs
         new_size = int(res.get("size_bytes", target.stat().st_size))
@@ -1702,28 +2040,50 @@ def create_app():
 
 
     @app.get("/api/jobs/{job_id}/download/{filename}")
-    def download_file(job_id: str, filename: str):
+    def download_file(job_id: str, filename: str, request: Request):
         rec = job_manager.get(job_id)
         if rec is None:
             raise HTTPException(status_code=404, detail="Job konversi tidak ditemukan.")
+        _ensure_job_owner(rec, request)
         target = resolve_job_file(rec.output_dir, filename)
         if target is None or not target.exists():
             raise HTTPException(status_code=404, detail="File hasil tidak ditemukan.")
         return FileResponse(path=target, filename=target.name, media_type="application/octet-stream")
 
     @app.get("/api/jobs/{job_id}/download-all")
-    def download_all(job_id: str):
+    def download_all(job_id: str, request: Request):
         rec = job_manager.get(job_id)
         if rec is None:
             raise HTTPException(status_code=404, detail="Job konversi tidak ditemukan.")
+        _ensure_job_owner(rec, request)
         if not rec.outputs:
             raise HTTPException(status_code=404, detail="Belum ada file hasil untuk diunduh.")
         zip_path = rec.job_dir / f"hasil_konversi_{job_id}.zip"
-        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            for item in rec.outputs:
-                target = resolve_job_file(rec.output_dir, item["filename"])
-                if target is not None and target.exists():
+        targets: list[tuple[dict[str, Any], Path]] = []
+        latest_mtime = 0.0
+        for item in rec.outputs:
+            target = resolve_job_file(rec.output_dir, item["filename"])
+            if target is not None and target.exists():
+                targets.append((item, target))
+                try:
+                    latest_mtime = max(latest_mtime, target.stat().st_mtime)
+                except OSError:
+                    pass
+        if not targets:
+            raise HTTPException(status_code=404, detail="Belum ada file hasil untuk diunduh.")
+
+        need_rebuild = not zip_path.exists()
+        if not need_rebuild:
+            try:
+                need_rebuild = zip_path.stat().st_mtime < latest_mtime
+            except OSError:
+                need_rebuild = True
+        if need_rebuild:
+            tmp_zip = rec.job_dir / f".zip.{os.getpid()}.{threading.get_ident()}.tmp"
+            with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for item, target in targets:
                     zf.write(target, arcname=f"{item['format']}/{target.name}")
+            os.replace(tmp_zip, zip_path)
         return FileResponse(path=zip_path, filename=zip_path.name, media_type="application/zip")
 
     @app.delete("/api/jobs/{job_id}")
@@ -1731,9 +2091,7 @@ def create_app():
         rec = job_manager.get(job_id)
         if rec is None:
             raise HTTPException(status_code=404, detail="Job konversi tidak ditemukan.")
-        session_id = get_request_session_id(request)
-        if rec.session_id and rec.session_id != session_id:
-            raise HTTPException(status_code=403, detail="Tidak diizinkan menghapus riwayat session lain.")
+        _ensure_job_owner(rec, request)
         if not job_manager.delete(job_id):
             raise HTTPException(status_code=404, detail="Job konversi tidak ditemukan.")
         return {"deleted": True}
