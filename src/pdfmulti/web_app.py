@@ -1690,8 +1690,18 @@ def create_app():
                 max_age=max(3600, job_manager.job_ttl_seconds or 86400),
             )
 
-        if request.url.path.startswith("/api/"):
+        path = request.url.path
+        if path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "private, no-store")
+        elif path in {"/", "/sw.js", "/manifest.json", "/static/index.html", "/static/sw.js", "/static/manifest.json"}:
+            # The entry points select the current release. Never reuse them across clients at the CDN.
+            response.headers["Cache-Control"] = "private, no-cache"
+        elif path in {"/static/app.js", "/static/styles.css", "/static/pdf_preview.js"}:
+            version = request.query_params.get("v", "")
+            if response.status_code in (200, 304) and version.isascii() and version.isdigit():
+                response.headers["Cache-Control"] = "public, max-age=14400"
+            else:
+                response.headers["Cache-Control"] = "private, no-cache"
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -1718,7 +1728,7 @@ def create_app():
 
     @app.get("/")
     def index():
-        return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+        return FileResponse(STATIC_DIR / "index.html")
 
     @app.get("/manifest.json")
     def manifest():
@@ -1726,7 +1736,7 @@ def create_app():
 
     @app.get("/sw.js")
     def service_worker():
-        return FileResponse(STATIC_DIR / "sw.js", media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+        return FileResponse(STATIC_DIR / "sw.js", media_type="application/javascript")
 
     @app.get("/api/health")
     def health():

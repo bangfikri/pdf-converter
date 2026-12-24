@@ -477,7 +477,7 @@ python3 -m pip install "reportlab>=4.0"
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 WEB_LOW_MEMORY=1 PYTHONPATH=src python3 -m unittest discover -s tests -q
 ```
-Saat ini terdapat **123 unit & integration test** (mencakup konversi batch, dialog OCR, infografik scan dan digital, ilustrasi berlapis, masking gambar & ikon kecil, halaman display/border, `--image-pages`, `--exclude-pages`, penghapusan halaman kosong putih/hitam, cover eksternal, style font inline, TOC metadata-only, `--non-latin-as-image` & `--center-align-as-image`, auto-expand crop tinta, editor PDF pra-konversi, editor EPUB pasca-konversi, isolasi & batas sesi, perbaikan environment Calibre AZW3, eksekusi multi-tab paralel, persistensi `status.json` lintas worker, serta auto-cleanup & manual cleanup).
+Saat ini terdapat **125 unit & integration test** (mencakup konversi batch, dialog OCR, infografik scan dan digital, ilustrasi berlapis, masking gambar & ikon kecil, halaman display/border, `--image-pages`, `--exclude-pages`, penghapusan halaman kosong putih/hitam, cover eksternal, style font inline, TOC metadata-only, `--non-latin-as-image` & `--center-align-as-image`, auto-expand crop tinta, editor PDF pra-konversi, editor EPUB pasca-konversi, isolasi & batas sesi, perbaikan environment Calibre AZW3, eksekusi multi-tab paralel, persistensi `status.json` lintas worker, serta auto-cleanup & manual cleanup).
 
 ---
 
@@ -508,8 +508,14 @@ Saat ini terdapat **123 unit & integration test** (mencakup konversi batch, dial
 7. **Ukuran folder proyek membengkak setelah banyak konversi Web UI**:
    Gunakan `--jobs-dir /path/luar/project` atau environment variable `WEB_JOBS_DIR`, atau tekan tombol **Bersihkan Riwayat** di Web UI. Folder `output/_web_jobs/` juga otomatis dibersihkan setiap 1 jam (`--job-ttl-seconds 3600`).
 
-8. **Perubahan tombol/UI web belum muncul setelah update**:
-   Service worker (`sw.js`) menggunakan cache `pdf2ebook-shell-v21`. Lakukan hard refresh (`Ctrl+Shift+R` / `Cmd+Shift+R`) atau bersihkan data situs di browser jika tampilan lama masih tersimpan.
+8. **Status CPU, dependensi atau pratinjau hilang setelah pembaruan di belakang CDN**
+
+   Periksa tab Network. HTML baru yang memuat JavaScript lama bisa menghentikan inisialisasi sebelum permintaan ke `/api/health` dan `/api/system`. Bandingkan isi aset dan header `CF-Cache-Status` serta `Age` di domain publik dengan versi di server.
+
+   Versi `pdf2ebook-shell-v22` memakai `?v=22` untuk CSS, JavaScript utama, modul pratinjau dan service worker. Saat memperbarui frontend, naikkan angka di `index.html`, `CACHE_NAME` dan `APP_SHELL` di `sw.js` bersama-sama. Kirim backend dan seluruh aset dalam satu rilis. Pertahankan parameter `v` dalam kunci cache CDN. Hindari aturan yang memaksa cache untuk `/`, `/sw.js`, `/manifest.json` atau `/api/*`.
+
+   Bila aset lama masih tersaji, gunakan [Custom Purge per URL di Cloudflare](https://developers.cloudflare.com/cache/how-to/purge-cache/purge-by-single-file/) untuk URL lama yang bermasalah, terutama `/static/app.js` dan `/static/styles.css`. Muat ulang paksa dengan Ctrl+Shift+R atau Cmd+Shift+R. Pastikan ketiga aset aplikasi memakai versi yang sama, API status kembali dipanggil dan editor dapat menampilkan PDF.
+
 
 ---
 

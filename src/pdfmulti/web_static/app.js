@@ -1,5 +1,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
+  // Capture the script's version now. currentScript is null in async callbacks.
+  const assetQuery = new URL(document.currentScript.src).search;
 
   let selectedPdfs = [];
   let selectedCover = null;
@@ -79,7 +81,7 @@
   // Register PWA Service Worker
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", () => {
-      navigator.serviceWorker.register("/sw.js").catch(() => {});
+      navigator.serviceWorker.register("/sw.js" + assetQuery, { updateViaCache: "none" }).catch(() => {});
     });
   }
 
@@ -1685,7 +1687,7 @@
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Gagal membaca metadata PDF.");
       if (!data.page_count || !data.page_sizes?.length) throw new Error("Data ukuran halaman tidak tersedia.");
-      const { PdfPreview } = await import("/static/pdf_preview.js");
+      const { PdfPreview } = await import("/static/pdf_preview.js" + assetQuery);
       if (controller.signal.aborted) return;
       renderPdfMetaGrid(data);
       editPdfPageCount = data.page_count;

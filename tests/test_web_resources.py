@@ -6,6 +6,7 @@ import zipfile
 import json
 import math
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -89,12 +90,13 @@ class WebContractTests(unittest.IsolatedAsyncioTestCase):
         self.owner = "a" * 32
 
     async def request(self, method, path, chunks=(), headers=None, sid=None):
+        path, _, query = path.partition("?")
         fields = {"host": "localhost", "cookie": f"pdf2ebook_sid={sid or self.owner}"}
         fields.update(headers or {})
         scope = {
             "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
             "method": method, "scheme": "https", "path": path, "raw_path": path.encode(),
-            "query_string": b"", "client": ("127.0.0.1", 9000), "server": ("localhost", 443),
+            "query_string": query.encode(), "client": ("127.0.0.1", 9000), "server": ("localhost", 443),
             "headers": [(key.encode(), val.encode()) for key, val in fields.items()],
         }
         pending = list(chunks) or [b""]
@@ -117,6 +119,42 @@ class WebContractTests(unittest.IsolatedAsyncioTestCase):
         start = messages[0]
         data = b"".join(m.get("body", b"") for m in messages)
         return start["status"], dict(start["headers"]), data
+
+    async def test_shell_assets_share_version_and_bypass_stale_urls(self):
+        status, _, html = await self.request("GET", "/")
+        self.assertEqual(status, 200)
+        version = re.search(rb'/static/app\.js\?v=(\d+)"', html)
+        self.assertIsNotNone(version)
+        query = "?v=" + version.group(1).decode()
+        status, _, worker = await self.request("GET", "/sw.js" + query)
+        self.assertEqual(status, 200)
+        self.assertIn(b'pdf2ebook-shell-v' + version.group(1) + b'"', worker)
+        for name in ("app.js", "styles.css", "pdf_preview.js"):
+            url = "/static/" + name + query
+            self.assertIn(url.encode(), worker)
+            if name != "pdf_preview.js":
+                self.assertIn(url.encode(), html)
+            status, headers, body = await self.request("GET", url)
+            self.assertEqual(status, 200)
+            self.assertIn(b"public", headers[b"cache-control"])
+            self.assertEqual(body, (web.STATIC_DIR / name).read_bytes())
+            if name == "app.js":
+                self.assertIn(b'document.currentScript.src', body)
+                self.assertIn(b'"/static/pdf_preview.js" + assetQuery', body)
+                self.assertIn(b'"/sw.js" + assetQuery', body)
+
+    async def test_entry_points_and_legacy_urls_are_not_shared_cacheable(self):
+        for path in ("/", "/manifest.json", "/sw.js", "/sw.js?v=42", "/static/index.html",
+                     "/static/app.js", "/static/styles.css", "/static/pdf_preview.js", "/static/app.js?v=invalid"):
+            with self.subTest(path=path):
+                status, headers, _ = await self.request("GET", path)
+                self.assertEqual(status, 200)
+                self.assertEqual(headers[b"cache-control"], b"private, no-cache")
+        for path in ("/api/system", "/api/health"):
+            status, headers, body = await self.request("GET", path)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers[b"cache-control"], b"private, no-store")
+            self.assertIn("cpu_load_pct" if path == "/api/system" else "dependencies", json.loads(body))
 
     async def test_ownership_and_private_snapshot(self):
         rec = self.manager.create_job(["epub"], {}, session_id=self.owner)
