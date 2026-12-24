@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 from PIL import Image, ImageStat
@@ -9,7 +10,23 @@ from PIL import Image, ImageStat
 from .models import TextLine
 
 
-def parse_page_selection(spec: Optional[str | list | set | tuple]) -> set[int]:
+def bounded_render_scale(width: float, height: float, scale: float, max_pixels: int) -> float:
+    """Limit raster allocation before rendering while preserving the aspect ratio."""
+    if not all(math.isfinite(x) and x > 0 for x in (width, height, scale)):
+        raise ValueError("Ukuran halaman PDF tidak valid.")
+    if not max_pixels:
+        return scale
+    # Allow for rounding up to whole pixels on both axes.
+    scale = min(scale, 16384 / max(width, height), math.sqrt(max_pixels / (width * height)))
+    if math.ceil(width * scale) * math.ceil(height * scale) > max_pixels:
+        scale *= min(math.floor(width * scale) / (width * scale),
+                     math.floor(height * scale) / (height * scale))
+    if min(width, height) * scale < 1:
+        raise ValueError("Proporsi halaman PDF tidak didukung.")
+    return scale
+
+
+def parse_page_selection(spec: Optional[str | list | set | tuple], *, max_entries: Optional[int] = None) -> set[int]:
     """Parse 1-based page selections such as ``"2,3,41,109-111"`` or ``[2, 3, 109]``."""
     if not spec:
         return set()
@@ -27,6 +44,8 @@ def parse_page_selection(spec: Optional[str | list | set | tuple]) -> set[int]:
         return set()
 
     pages: set[int] = set()
+    # Count work before expansion, including repeated or overlapping ranges.
+    remaining = max_entries
     for tok in tokens:
         if "-" in tok:
             parts = tok.split("-", 1)
@@ -34,11 +53,19 @@ def parse_page_selection(spec: Optional[str | list | set | tuple]) -> set[int]:
                 a, b = int(parts[0].strip()), int(parts[1].strip())
                 lo, hi = min(a, b), max(a, b)
                 if hi >= 1:
-                    for p in range(max(1, lo), hi + 1):
-                        pages.add(p)
+                    start = max(1, lo)
+                    if remaining is not None:
+                        remaining -= hi - start + 1
+                        if remaining < 0:
+                            raise ValueError("Rentang halaman terlalu panjang.")
+                    pages.update(range(start, hi + 1))
         elif tok.isdigit():
             val = int(tok)
             if val >= 1:
+                if remaining is not None:
+                    remaining -= 1
+                    if remaining < 0:
+                        raise ValueError("Terlalu banyak nomor halaman.")
                 pages.add(val)
     return pages
 

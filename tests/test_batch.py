@@ -50,6 +50,8 @@ class TestBatchAndNaming(unittest.TestCase):
     def test_no_deprecated_fitz_import(self):
         src_dir = ROOT / "src" / "pdfmulti"
         for py_file in src_dir.glob("*.py"):
+            if py_file.name.startswith("._"):  # macOS AppleDouble metadata
+                continue
             content = py_file.read_text(encoding="utf-8")
             self.assertNotIn("import fitz", content, msg=f"Deprecated fitz import found in {py_file}")
             self.assertNotIn("fitz.open", content, msg=f"Deprecated fitz.open found in {py_file}")

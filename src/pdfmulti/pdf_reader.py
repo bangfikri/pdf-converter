@@ -16,7 +16,7 @@ from .images import ImageOptimizer
 from .logger import ConversionCancelledError, PDFReadError
 from .models import BBox, DocumentData, DocumentMetadata, Footnote, HeadingEntry, ImageAsset, PageData, TextLine, TextSpan
 from .ocr import OCREngine
-from .page_layout import expand_crop_box_to_ink, group_lines_for_image_crop, is_blank_page, parse_page_selection, should_preserve_page_as_image
+from .page_layout import bounded_render_scale, expand_crop_box_to_ink, group_lines_for_image_crop, is_blank_page, parse_page_selection, should_preserve_page_as_image
 from .page_number import PageNumberRemover
 from .text_extractor import ContinuousFlowBuilder, estimate_body_font_size
 
@@ -362,6 +362,22 @@ class PDFAnalyzer:
             backend_used=backend,
         )
 
+    def _render_pymupdf(self, page, dpi: int) -> Image.Image:
+        rect = page.rect
+        scale = bounded_render_scale(rect.width, rect.height, dpi / 72.0,
+                                     self.config.get("general", "max_render_pixels", 0))
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+        # Copy RGB directly while the pixmap owns the buffer. Avoid PNG encoding and decoding.
+        try:
+            return Image.frombytes("RGB", (pix.width, pix.height), pix.samples_mv)
+        except TypeError:  # Older Pillow decoders require bytes instead of a memoryview.
+            return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+    def _render_pdfium(self, page, dpi: int) -> Image.Image:
+        scale = bounded_render_scale(*page.get_size(), dpi / 72.0,
+                                     self.config.get("general", "max_render_pixels", 0))
+        return page.render(scale=scale).to_pil().convert("RGB")
+
     def render_page_image(self, pdf_path: Path | str, page_index: int, dpi: int = 150) -> Image.Image:
         """Render a single PDF page to a PIL Image (used for covers, OCR, and Xteink)."""
         path = Path(pdf_path)
@@ -369,17 +385,14 @@ class PDFAnalyzer:
             doc = pymupdf.open(path)
             try:
                 page = doc[page_index]
-                pix = page.get_pixmap(dpi=dpi, alpha=False)
-                return Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+                return self._render_pymupdf(page, dpi)
             finally:
                 doc.close()
         if pdfium is not None:
             doc = pdfium.PdfDocument(str(path))
             try:
                 page = doc[page_index]
-                scale = dpi / 72.0
-                bitmap = page.render(scale=scale)
-                return bitmap.to_pil().convert("RGB")
+                return self._render_pdfium(page, dpi)
             finally:
                 doc.close()
         raise PDFReadError("Backend render halaman PDF tidak tersedia.")
@@ -546,9 +559,9 @@ class PDFAnalyzer:
             used_first_page_cover = False
             if cover_image is None and bool(self.config.get("epub", "cover_from_first_page", True)):
                 cover_dpi = int(self.config.get("epub", "cover_dpi", 150))
-                pix = doc[0].get_pixmap(dpi=cover_dpi, alpha=False)
-                pil_cover = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+                pil_cover = self._render_pymupdf(doc[0], cover_dpi)
                 cover_image = self._make_cover_from_pil(pil_cover)
+                pil_cover.close()
                 used_first_page_cover = cover_image is not None
 
             extract_images = bool(self.config.get("epub", "extract_images", True))
@@ -574,8 +587,7 @@ class PDFAnalyzer:
                 width, height = float(rect.width), float(rect.height)
 
                 def _render_fast(dpi: int, p=page) -> Image.Image:
-                    pix_r = p.get_pixmap(dpi=dpi, alpha=False)
-                    return Image.open(io.BytesIO(pix_r.tobytes("png"))).convert("RGB")
+                    return self._render_pymupdf(p, dpi)
 
                 if (page_index + 1) in forced_image_pages:
                     if page_index == 0 and used_first_page_cover:
@@ -588,7 +600,8 @@ class PDFAnalyzer:
 
                 # Extract structured text lines with font info
                 lines: list[TextLine] = []
-                text_dict = page.get_text("dict")
+                # Embedded images are extracted separately. Avoid duplicating scans in RAM.
+                text_dict = page.get_text("dict", flags=pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES)
                 for block in text_dict.get("blocks", []):
                     if block.get("type") != 0:
                         continue
@@ -664,8 +677,7 @@ class PDFAnalyzer:
                         pass
 
                 def _render(dpi: int, p=page) -> Image.Image:
-                    pix_r = p.get_pixmap(dpi=dpi, alpha=False)
-                    return Image.open(io.BytesIO(pix_r.tobytes("png"))).convert("RGB")
+                    return self._render_pymupdf(p, dpi)
 
                 exclude_bboxes: list[BBox] = []
                 for info in page.get_images(full=True):
@@ -791,8 +803,9 @@ class PDFAnalyzer:
             used_first_page_cover = False
             if cover_image is None and bool(self.config.get("epub", "cover_from_first_page", True)) and pdfium_doc is not None:
                 cover_dpi = int(self.config.get("epub", "cover_dpi", 150))
-                pil_cover = pdfium_doc[0].render(scale=cover_dpi / 72.0).to_pil().convert("RGB")
+                pil_cover = self._render_pdfium(pdfium_doc[0], cover_dpi)
                 cover_image = self._make_cover_from_pil(pil_cover)
+                pil_cover.close()
                 used_first_page_cover = cover_image is not None
 
             extract_images = bool(self.config.get("epub", "extract_images", True))
@@ -816,7 +829,7 @@ class PDFAnalyzer:
                 def _render_fast(dpi: int, idx: int = page_index) -> Image.Image:
                     if pdfium_doc is None:
                         raise RuntimeError("pypdfium2 tidak tersedia untuk rendering.")
-                    return pdfium_doc[idx].render(scale=dpi / 72.0).to_pil().convert("RGB")
+                    return self._render_pdfium(pdfium_doc[idx], dpi)
 
                 if (page_index + 1) in forced_image_pages:
                     if page_index == 0 and used_first_page_cover:
@@ -867,7 +880,7 @@ class PDFAnalyzer:
                 def _render(dpi: int, idx: int = page_index) -> Image.Image:
                     if pdfium_doc is None:
                         raise RuntimeError("pypdfium2 tidak tersedia untuk rendering.")
-                    return pdfium_doc[idx].render(scale=dpi / 72.0).to_pil().convert("RGB")
+                    return self._render_pdfium(pdfium_doc[idx], dpi)
 
                 exclude_bboxes: list[BBox] = []
                 for entry in raw_img_entries:

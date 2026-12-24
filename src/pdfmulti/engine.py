@@ -239,6 +239,7 @@ class ConversionEngine:
         slot_semaphore: Optional[threading.BoundedSemaphore] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
         book_status_cb: Optional[Callable[[list[dict[str, Any]]], None]] = None,
+        retain_documents: bool = True,
     ) -> list[tuple[Path, Optional[DocumentData], list[ConversionResult], Optional[str]]]:
         """Convert all PDFs in a folder (or a single PDF) into per-format subfolders.
 
@@ -246,6 +247,7 @@ class ConversionEngine:
         in parallel (bounded by ``slot_semaphore`` if provided so total concurrency
         across multiple jobs never exceeds the configured worker limit).
 
+        With retain_documents=False only metadata and stats survive each conversion.
         Returns a list of tuples: (pdf_path, doc_or_none, results, error_message_or_none).
         """
         pdf_files = discover_pdfs(source, recursive=recursive)
@@ -291,11 +293,9 @@ class ConversionEngine:
             _emit_books()
 
         def _make_book_logger(idx: int) -> tuple[logging.Logger, logging.Handler]:
-            book_logger = logging.getLogger(f"{self.logger.name}.book{idx}")
+            book_logger = logging.Logger(f"{self.logger.name}.book{idx}")
             book_logger.setLevel(logging.INFO)
             book_logger.propagate = False
-            for h in list(book_logger.handlers):
-                book_logger.removeHandler(h)
 
             parent_logger = self.logger
 
@@ -358,6 +358,9 @@ class ConversionEngine:
                 else:
                     first_err = next((r.message for r in results if not r.success and r.message), "Gagal membuat output.")
                     _update_book(idx, status="failed", stage="Gagal konversi.", error=first_err)
+                if not retain_documents:
+                    doc = DocumentData(source_path=pdf_file, metadata=doc.metadata, stats=doc.stats,
+                                       backend_used=doc.backend_used)
                 return (pdf_file, doc, results, None)
             except ConversionCancelledError:
                 worker_engine.logger.info("Konversi '%s' dibatalkan oleh pengguna.", pdf_file.name)

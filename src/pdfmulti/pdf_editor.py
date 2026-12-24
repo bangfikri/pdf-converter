@@ -7,12 +7,15 @@ from typing import Any
 from pypdf import PdfReader, PdfWriter
 from pypdf.generic import RectangleObject
 
+from .page_layout import bounded_render_scale
+
 _PT_TO_MM = 25.4 / 72.0
 
 
 def parse_page_spec(spec: str, total_pages: int) -> set[int]:
     """Parse 1-based page numbers/ranges like ``'1, 3-5, 10'`` into a set within ``1..total_pages``."""
     pages: set[int] = set()
+    ranges: list[tuple[int, int]] = []
     if not spec or total_pages <= 0:
         return pages
     for raw_part in re.split(r"[,;\s]+", str(spec).strip()):
@@ -28,8 +31,7 @@ def parse_page_spec(spec: str, total_pages: int) -> set[int]:
                 continue
             if start > end:
                 start, end = end, start
-            for p in range(max(1, start), min(total_pages, end) + 1):
-                pages.add(p)
+            ranges.append((max(1, start), min(total_pages, end)))
         else:
             try:
                 p = int(part)
@@ -37,6 +39,12 @@ def parse_page_spec(spec: str, total_pages: int) -> set[int]:
                 continue
             if 1 <= p <= total_pages:
                 pages.add(p)
+    # Expand overlapping intervals once, even if the same range appears many times.
+    through = 0
+    for start, end in sorted(ranges):
+        if end > through:
+            pages.update(range(max(start, through + 1), end + 1))
+            through = end
     return pages
 
 
@@ -169,7 +177,7 @@ def edit_pdf_bytes(
         raise ValueError("Tidak dapat menghapus semua halaman PDF. Sisakan minimal 1 halaman.")
 
     scope = str(crop_scope or "all").strip().lower()
-    crop_set = parse_page_spec(crop_pages, total_pages) if scope == "selected" else set(range(1, total_pages + 1))
+    crop_set = parse_page_spec(crop_pages, total_pages) if scope == "selected" else range(1, total_pages + 1)
 
     has_crop_margin = any(float(v or 0.0) > 0.0 for v in (crop_top, crop_right, crop_bottom, crop_left))
 
@@ -219,7 +227,7 @@ def render_pdf_page_preview_bytes(
     page_number: int = 1,
     max_width: int = 900,
 ) -> tuple[bytes, str, int]:
-    """Render a 1-based PDF page to PNG/JPEG bytes for visual drag-to-crop preview.
+    """Render a 1-based PDF page to JPEG bytes for visual drag-to-crop preview.
 
     Tries PyMuPDF first, then pypdfium2, then pdftoppm CLI.
     Returns ``(image_bytes, media_type, page_count)``.
@@ -241,7 +249,7 @@ def render_pdf_page_preview_bytes(
             idx = max(0, min(page_count - 1, int(page_number) - 1))
             page = doc.load_page(idx)
             w = max(1.0, float(page.rect.width))
-            scale = min(2.0, max(0.5, float(max_width) / w))
+            scale = bounded_render_scale(w, page.rect.height, min(2.0, float(max_width) / w), 2_000_000)
             pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
             return pix.tobytes("jpeg", jpg_quality=85), "image/jpeg", page_count
         finally:
@@ -262,7 +270,7 @@ def render_pdf_page_preview_bytes(
             idx = max(0, min(page_count - 1, int(page_number) - 1))
             page = pdf[idx]
             w_pt = max(1.0, float(page.get_width()))
-            scale = min(2.0, max(0.5, float(max_width) / w_pt))
+            scale = bounded_render_scale(w_pt, page.get_height(), min(2.0, float(max_width) / w_pt), 2_000_000)
             bitmap = page.render(scale=scale)
             pil_img = bitmap.to_pil()
             if pil_img.mode != "RGB":

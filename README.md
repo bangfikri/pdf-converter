@@ -13,7 +13,7 @@ Aplikasi Python modular untuk mengonversi dokumen PDF digital maupun hasil scan/
      - **Auto-Expand ke Batas Tinta (`expand_crop_box_to_ink`)**: Memperluas area potong gambar secara otomatis ke kiri, kanan, atas, dan bawah sampai menemukan celah putih bersih (dibatasi terhadap baris teks Latin terdekat) sehingga harakat, *ascender*/*descender*, dan huruf tepi tidak terpotong.
    - **Blok Rata Tengah sebagai Gambar (`--center-align-as-image`)**: Menyimpan blok teks ber-alignment tengah (misalnya doa, kutipan, judul khusus, atau syair) langsung sebagai potongan gambar dari halaman PDF agar tata letaknya tetap rapi.
    - **Format Dialog Otomatis**: Merapikan baris percakapan (seperti `Aku : ...`, `Kurihara : ...`) agar tidak terpotong atau tertukar antar kolom saat OCR, lengkap dengan styling indent gantung (`p.dialogue`, `span.speaker`).
-   - **Daftar Isi (TOC) Khusus Metadata PDF**: Chapter dan navigasi EPUB **hanya** diambil dari metadata outline/bookmark PDF (`doc.get_toc()` / `reader.outline`), tidak pernah dibuat dari teks isi buku. Jika PDF tidak memiliki metadata bookmark, navigasi hanya memakai satu entri utama (`Mulai Membaca`).
+   - **Daftar Isi (TOC) Khusus Metadata PDF**: Pada default CLI, chapter dan navigasi EPUB **hanya** diambil dari metadata outline/bookmark PDF (`doc.get_toc()` / `reader.outline`), tidak pernah dibuat dari teks isi buku. Jika PDF tidak memiliki metadata bookmark, navigasi hanya memakai satu entri utama (`Mulai Membaca`). Pada web, aktifkan opsi TOC metadata untuk perilaku ini.
    - **Pelestarian Format Style Font**: Secara default mempertahankan format inline **bold** (`<strong>`), *italic* (`<em>`), ***bold-italic***, `monospace` (`<code>`), dan superscript (`<sup>`). Dapat dimatikan dengan `--no-font-styles`.
    - **Cover Eksternal atau Halaman Pertama**: Dapat memakai file gambar eksternal (`--cover sampul.jpg`) maupun halaman pertama PDF sebagai item cover EPUB 3 yang valid (`cover.xhtml`) tanpa duplikasi di dalam isi bacaan.
    - **Penghapusan Halaman Kosong Otomatis**: Mendeteksi dan menghapus halaman kosong **putih polos** maupun **hitam polos** secara otomatis (dapat dimatikan dengan `--keep-blank-pages`).
@@ -27,13 +27,13 @@ Aplikasi Python modular untuk mengonversi dokumen PDF digital maupun hasil scan/
    - **Optimasi Ukuran & Validasi**: Kompresi JPEG/PNG/WebP melalui Pillow, deduplikasi gambar berbasis SHA-256, CSS responsif, validasi struktur internal EPUB 3, serta integrasi opsional dengan **EPUBCheck**.
 
 2. **Editor PDF Pra-Konversi & Editor EPUB Pasca-Konversi (Web UI)**
-   - **Editor PDF Opsional (`pdf_editor.py`)**: Edit metadata PDF, hapus halaman langsung dari pratinjau aktif (sinkron dua arah dengan input rentang halaman), dan *drag-to-crop* pratinjau visual sebelum konversi dijalankan.
+   - **Editor PDF Opsional (`pdf_editor.py`)**: Lihat metadata PDF, hapus halaman langsung dari pratinjau aktif (sinkron dua arah dengan input rentang halaman), dan *drag-to-crop* pratinjau visual sebelum konversi dijalankan.
    - **Editor EPUB (`epub_editor.py`)**: Modal 4 tab langsung di Web UI untuk memeriksa dan mengedit hasil EPUB setelah konversi selesai.
 
 3. **Antarmuka Web / PWA Modern**
    - **Monitoring Server Real-Time**: Bar status di bagian atas menampilkan beban CPU, penggunaan RAM, suhu perangkat, *runtime*, dan TTL job secara otomatis (polling tiap 5 detik melalui `GET /api/system`).
    - **Ringkasan Parameter Konversi**: Kartu hasil selesai konversi menampilkan daftar lengkap opsi/parameter yang dipilih user saat submit (`#submittedOptionsBox`) serta statistik `Blok non-Latin` dan `Blok center`.
-   - **Isolasi & Batasan Sesi**: Memisahkan riwayat job per sesi (berbasis IP + User-Agent) dengan batas keamanan bawaan (cooldown 1x/menit, maksimal 5 PDF aktif, maksimal 10 riwayat job).
+   - **Isolasi & Batasan Sesi**: Memisahkan riwayat job berdasarkan cookie sesi HttpOnly dan membatasi permintaan per IP dengan batas keamanan bawaan (cooldown 1x/menit, maksimal 5 PDF aktif, maksimal 10 riwayat job).
    - **Folder Job Eksternal (`--jobs-dir` / `WEB_JOBS_DIR`)**: Memungkinkan penyimpanan file upload dan output Web UI di luar folder proyek.
    - **Default Checklist Bagian 3**: Saat pertama dibuka maupun setelah reset, 6 opsi inti otomatis aktif (*Hapus halaman kosong*, *Pertahankan style font*, *Pisahkan footnote*, *Cover otomatis dari halaman 1*, *Aktifkan OCR otomatis*, dan *Pertahankan gambar & ikon konten*); opsi lainnya (termasuk *non-Latin sebagai gambar* dan *center alignment sebagai gambar*) dalam kondisi nonaktif secara default.
 
@@ -99,6 +99,7 @@ pdf-converter/
 │   ├── test_session_limits.py   # Uji isolasi sesi & batasan cooldown/job aktif/riwayat
 │   ├── test_styles_and_toc.py   # Uji style font inline & TOC khusus metadata
 │   ├── test_unit.py             # Unit test modul inti
+│   ├── test_web_resources.py     # Batas sumber daya dan kontrak sesi ASGI
 │   └── test_web_app.py          # Unit test Web/PWA & keamanan path
 ├── pdf/                         # Folder default PDF sumber (mode batch)
 ├── output/                      # Folder default hasil konversi (subfolder per format)
@@ -225,11 +226,11 @@ pip install -r requirements.txt
 ### 2. Jalankan server Web / PWA
 
 ```bash
-# Default (1 worker Uvicorn, maksimal 4 tab paralel, auto-cleanup 1 jam)
+# Default (1 worker Uvicorn, 4 slot konversi atau 1 dalam profil hemat, auto-cleanup 1 jam)
 python web.py
 
-# Rekomendasi untuk Raspberry Pi (hemat RAM & CPU)
-python web.py --host 0.0.0.0 --port 8000 --workers 1 --max-jobs 2 --job-ttl-seconds 3600
+# Raspberry Pi 3B dengan reverse proxy pada host yang sama
+WEB_LOW_MEMORY=1 python web.py --host 127.0.0.1 --port 8000 --workers 1 --max-jobs 1 --job-ttl-seconds 3600
 
 # Menyimpan folder job (input/output) di luar folder proyek
 python web.py --jobs-dir /path/ke/pdfmulti_jobs
@@ -248,13 +249,32 @@ WEB_MAX_CONCURRENT_JOBS=4 WEB_JOB_TTL_SECONDS=3600 WEB_JOBS_DIR=/path/ke/jobs \
 |---|---|---|---|
 | `--host` | — | `0.0.0.0` | Host listen (pakai `0.0.0.0` agar bisa diakses dari HP/LAN). |
 | `--port` | — | `8000` | Port server web. |
-| `--max-jobs` | `WEB_MAX_CONCURRENT_JOBS` | `4` | Maksimal konversi paralel **per worker process**. |
-| `--workers` | — | `1` | Jumlah proses worker Uvicorn (aman `> 1` karena state disimpan di disk). |
+| `--max-jobs` | `WEB_MAX_CONCURRENT_JOBS` | `4` | Maksimal konversi paralel **per worker process**. Default profil hemat 1. |
+| `--workers` | — | `1` | Jumlah proses Uvicorn. Limiter dan pengaturan sesi berlaku per proses. |
 | `--job-ttl-seconds` | `WEB_JOB_TTL_SECONDS` | `3600` | Hapus otomatis folder job selesai/gagal lebih lama dari N detik (`3600` = 1 jam, `0` = nonaktif). |
 | `--jobs-dir` | `WEB_JOBS_DIR` | `output/_web_jobs` | Folder penyimpanan job (`input/` & `output/`) di luar folder proyek. |
 | `--reload` | — | mati | Auto-reload untuk pengembangan. |
 
-> **Penting tentang `--workers` × `--max-jobs`**: Nilai `--max-jobs` berlaku **per worker process**. Jadi `--workers 4 --max-jobs 4` berarti kapasitas paralel total hingga **16 job bersamaan** (4 × 4). Karena OCR Tesseract dan Calibre cukup berat di CPU/RAM, untuk pemakaian sehari-hari lebih aman memakai **`--workers 1 --max-jobs 4`** (PC/laptop) atau **`--workers 1 --max-jobs 2`** (Raspberry Pi).
+> **Penting tentang `--workers` × `--max-jobs`**: Nilai `--max-jobs` berlaku **per worker process**. Jadi `--workers 4 --max-jobs 4` berarti kapasitas paralel total hingga **16 job bersamaan** (4 × 4). Karena OCR Tesseract dan Calibre cukup berat di CPU/RAM, untuk pemakaian sehari-hari lebih aman memakai **`--workers 1 --max-jobs 4`** (PC/laptop) atau **`--workers 1 --max-jobs 1`** (Raspberry Pi 3B).
+
+#### Profil hemat Raspberry Pi 3B
+
+Backend web mendeteksi awalan `Raspberry Pi 3 ` pada `/proc/device-tree/model`. Gunakan `WEB_LOW_MEMORY=1` jika informasi model tidak tersedia, misalnya di container. Nilai `0` menonaktifkan profil. Argumen `--max-jobs` dan `WEB_MAX_CONCURRENT_JOBS` eksplisit tetap diutamakan. Jika unit lama menetapkan 2, ubah ke 1 untuk menjalankan hanya satu konversi sekaligus. Untuk LAN langsung gunakan alamat listen yang sesuai jaringan. Contoh loopback membutuhkan proxy lokal untuk akses dari luar.
+
+| Batas web | Profil hemat | Profil biasa |
+|---|---:|---:|
+| Slot konversi bawaan per proses | 1 | 4 |
+| Job berjalan dan mengantre saat menerima job baru (`WEB_MAX_PENDING_JOBS`) | 3 | 32 |
+| Formulir unggahan serentak per proses, termasuk editor | 1 | 4 |
+| Target piksel render per halaman dan batas resolusi cover eksternal | 5 juta | 16 juta |
+| Interval simpan progres berkala | 1,5 detik | 0,35 detik |
+| `OMP_THREAD_LIMIT` untuk proses turunan bila belum disetel | 1 | Mengikuti sistem |
+
+- Resolusi render diturunkan bila diperlukan. Pada A4, 5 juta piksel setara sekitar 227 DPI dan dapat memengaruhi OCR huruf kecil. Preview editor dibatasi sekitar 2 juta piksel. CLI mempertahankan resolusi yang dipilih. Batas raster tidak menjamin batas RAM total. Dokumen kompleks, OCR, EPUBCheck dan Calibre tetap membutuhkan sumber daya tambahan.
+- Default `WEB_MAX_PDF_BYTES` 50 MiB per PDF, `WEB_MAX_TOTAL_UPLOAD_BYTES` 100 MiB untuk seluruh PDF dalam satu konversi, dan `WEB_MAX_COVER_BYTES` 10 MiB untuk sampul. Batas request multipart mencakup tambahan 512 KiB untuk header dan field. Pembacaan form dibatasi 300 detik. Selaraskan batas proxy dengan aplikasi dan pantau ruang disk sementara serta folder job.
+- JSON opsi konversi dan pengaturan maksimal 32 KiB. Masing-masing pilihan halaman gambar dan pengecualian menerima maksimal 10.000 entri setelah ekspansi, termasuk pengulangan. Editor PDF berbagi batas 30 permintaan/menit/IP secara default (`WEB_PDF_EDIT_MAX_PER_MIN`).
+- Bila server sibuk, tunggu sebelum mencoba kembali. HTTP 429 menunjukkan batas permintaan atau slot unggah, 503 menunjukkan antrean penuh atau shutdown, 413 menunjukkan batas ukuran atau resolusi. Gunakan satu worker pada Pi. Pengecekan kapasitas antarproses tidak atomik.
+- Klien API harus menyimpan cookie sesi. Respons job menyembunyikan identitas sesi, PID, detail pemulihan dan pesan kesalahan internal. Log lengkap berada di folder job, yang harus disimpan di luar direktori publik.
 
 ### 3. Pembersihan Otomatis & Manual Riwayat Konversi
 
@@ -283,7 +303,7 @@ Buka di browser:
 
 ### 5. Auto-start saat boot/restart dengan `systemd` (Raspberry Pi OS, Ubuntu, CachyOS)
 
-Buat file `/etc/systemd/system/pdfmulti-web.service` (sesuaikan `User` dan path folder proyek Anda):
+Contoh `/etc/systemd/system/pdfmulti-web.service` untuk Pi 3B dengan proxy lokal. Sesuaikan pengguna, path dan alamat listen dengan deployment.
 
 ```ini
 [Unit]
@@ -295,9 +315,10 @@ Wants=network-online.target
 Type=simple
 User=pi
 WorkingDirectory=/home/pi/pdf-converter
-Environment="WEB_MAX_CONCURRENT_JOBS=2"
+Environment="WEB_LOW_MEMORY=1"
+Environment="WEB_MAX_CONCURRENT_JOBS=1"
 Environment="WEB_JOB_TTL_SECONDS=3600"
-ExecStart=/home/pi/pdf-converter/.venv/bin/python web.py --host 0.0.0.0 --port 8000 --workers 1 --max-jobs 2 --job-ttl-seconds 3600
+ExecStart=/home/pi/pdf-converter/.venv/bin/python web.py --host 127.0.0.1 --port 8000 --workers 1 --max-jobs 1 --job-ttl-seconds 3600
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=60
@@ -323,7 +344,7 @@ Untuk reload konfigurasi `systemd` dan restart service sekaligus setelah ada per
 ./restart_service.sh --force
 ```
 
-> *Penanganan restart otomatis*: Saat shutdown (`SIGTERM`), server berhenti menerima job baru (HTTP `503`) dan menyimpan status job yang belum selesai. Jika proses tetap terputus sebelum selesai (mis. karena `--force` atau crash), job tersebut otomatis dijadwalkan ulang dari awal saat service aktif kembali (dengan `options` dan cover eksternal tetap terjaga).
+> *Penanganan restart otomatis*: Saat shutdown (`SIGTERM`), server berhenti menerima job baru (HTTP `503`) dan menyimpan status job yang belum selesai. Jika proses tetap terputus sebelum selesai (mis. karena `--force` atau crash), job tersebut otomatis dijadwalkan ulang dari awal saat service aktif kembali hingga dua percobaan ulang secara default (`WEB_MAX_JOB_AUTO_RETRIES`) (dengan `options` dan cover eksternal tetap terjaga).
 
 ---
 
@@ -435,10 +456,14 @@ Semua opsi default disimpan di `config/settings.json` dan dapat diubah tanpa men
 
 ## Menjalankan Pengujian
 
+Setelah instalasi requirements.txt, pasang ReportLab untuk membuat PDF sintetis di lingkungan pengembangan. Paket ini juga masuk ekstra `dev`. Server produksi tidak membutuhkannya.
+
 ```bash
+python3 -m pip install "reportlab>=4.0"
 PYTHONPATH=src python3 -m unittest discover -s tests -v
+WEB_LOW_MEMORY=1 PYTHONPATH=src python3 -m unittest discover -s tests -q
 ```
-Saat ini terdapat **80 unit & integration test** (mencakup konversi batch, dialog OCR, masking gambar & ikon kecil, halaman display/border, `--image-pages`, `--exclude-pages`, penghapusan halaman kosong putih/hitam, cover eksternal, style font inline, TOC metadata-only, `--non-latin-as-image` & `--center-align-as-image`, auto-expand crop tinta, editor PDF pra-konversi, editor EPUB pasca-konversi, isolasi & batas sesi, perbaikan environment Calibre AZW3, eksekusi multi-tab paralel, persistensi `status.json` lintas worker, serta auto-cleanup & manual cleanup).
+Saat ini terdapat **105 unit & integration test** (mencakup konversi batch, dialog OCR, masking gambar & ikon kecil, halaman display/border, `--image-pages`, `--exclude-pages`, penghapusan halaman kosong putih/hitam, cover eksternal, style font inline, TOC metadata-only, `--non-latin-as-image` & `--center-align-as-image`, auto-expand crop tinta, editor PDF pra-konversi, editor EPUB pasca-konversi, isolasi & batas sesi, perbaikan environment Calibre AZW3, eksekusi multi-tab paralel, persistensi `status.json` lintas worker, serta auto-cleanup & manual cleanup).
 
 ---
 

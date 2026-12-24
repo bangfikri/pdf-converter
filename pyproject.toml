@@ -23,6 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 web = [
+    "pypdf>=4.0.0",
     "fastapi>=0.110.0",
     "uvicorn[standard]>=0.27.0",
     "python-multipart>=0.0.9",
@@ -36,6 +37,7 @@ xtcz = [
     "lz4>=4.3.0",
 ]
 dev = [
+    "reportlab>=4.0",
     "pytest>=8.0.0",
 ]
 

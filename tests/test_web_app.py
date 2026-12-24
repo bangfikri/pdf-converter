@@ -42,7 +42,7 @@ class WebAppTests(unittest.TestCase):
             target = epub_dir / "Buku.epub"
             target.write_bytes(b"ok")
 
-            self.assertEqual(resolve_job_file(root, "Buku.epub"), target)
+            self.assertEqual(resolve_job_file(root, "Buku.epub"), target.resolve())
             self.assertIsNone(resolve_job_file(root, "../Buku.epub"))
             self.assertIsNone(resolve_job_file(root, "epub/Buku.epub"))
             self.assertIsNone(resolve_job_file(root, "tidak_ada.epub"))
@@ -140,7 +140,7 @@ class WebAppTests(unittest.TestCase):
                 def __init__(self, config, logger):
                     self.logger = logger
 
-                def convert_batch(self, source, formats, output_dir, recursive=False, progress_cb=None, max_workers=1, slot_semaphore=None, is_cancelled=None, book_status_cb=None):
+                def convert_batch(self, source, formats, output_dir, recursive=False, progress_cb=None, max_workers=1, slot_semaphore=None, is_cancelled=None, book_status_cb=None, retain_documents=True):
                     with seen_lock:
                         seen_loggers.append(self.logger.name)
                     self.logger.info("running in %s", self.logger.name)
@@ -429,7 +429,7 @@ class WebAppTests(unittest.TestCase):
                     seen["format_dialogue"] = config.get("epub", "format_dialogue")
                     seen["cover_image_path"] = config.get("epub", "cover_image_path")
 
-                def convert_batch(self, source, formats, output_dir, recursive=False, progress_cb=None, max_workers=1, slot_semaphore=None, is_cancelled=None, book_status_cb=None):
+                def convert_batch(self, source, formats, output_dir, recursive=False, progress_cb=None, max_workers=1, slot_semaphore=None, is_cancelled=None, book_status_cb=None, retain_documents=True):
                     seen["partial_existed"] = partial_out.exists()
                     out_file = output_dir / "epub" / "book.epub"
                     out_file.parent.mkdir(parents=True, exist_ok=True)
