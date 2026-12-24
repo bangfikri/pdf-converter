@@ -21,7 +21,7 @@ from pdfmulti.web_app import (
 
 class WebAppTests(unittest.TestCase):
     def test_pwa_static_assets_and_manifest(self) -> None:
-        for fname in ("index.html", "styles.css", "app.js", "manifest.json", "sw.js", "icon-192.png", "icon-512.png"):
+        for fname in ("index.html", "styles.css", "app.js", "pdf_preview.js", "manifest.json", "sw.js", "icon-192.png", "icon-512.png"):
             self.assertTrue((STATIC_DIR / fname).exists(), f"Missing static asset: {fname}")
 
         manifest = json.loads((STATIC_DIR / "manifest.json").read_text(encoding="utf-8"))

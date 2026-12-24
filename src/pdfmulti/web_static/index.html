@@ -507,89 +507,92 @@
       <div class="modal-body">
         <div id="editPdfLoading" style="font-size:0.85rem; color:var(--text-muted); margin-bottom:0.6rem;">Membaca metadata PDF...</div>
 
-        <section class="pdf-edit-section">
-          <h4>Metadata PDF (Baca Saja)</h4>
-          <div id="editPdfMetaGrid" class="pdf-meta-grid"></div>
-        </section>
-
-        <section class="pdf-edit-section">
-          <h4>Hapus Halaman</h4>
-          <div class="field">
-            <label for="pdfDeletePages">Nomor halaman yang akan dihapus (opsional)</label>
-            <input id="pdfDeletePages" type="text" placeholder="Contoh: 1, 3-5, 10 (kosongkan jika tidak ada)" />
-            <small>Gunakan nomor halaman asli (mulai dari 1), pisahkan dengan koma/rentang — atau langsung pilih lewat tombol <strong>Hapus Hal. Ini</strong> di preview bawah.</small>
-            <div id="pdfDeleteSummary" class="pdf-delete-summary hidden"></div>
-          </div>
-        </section>
-
-        <section class="pdf-edit-section">
-          <h4>Crop Halaman PDF</h4>
-          <div class="options-grid">
-            <div class="field">
-              <label for="pdfCropScope">Cakupan Crop</label>
-              <select id="pdfCropScope">
-                <option value="all">Semua halaman</option>
-                <option value="selected">Halaman tertentu saja</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="pdfCropUnit">Satuan Margin</label>
-              <select id="pdfCropUnit">
-                <option value="percent">Persen (%)</option>
-                <option value="pt">Points (pt)</option>
-              </select>
-            </div>
-          </div>
-          <div id="pdfCropPagesWrap" class="field hidden" style="margin-top:0.5rem;">
-            <label for="pdfCropPages">Nomor halaman yang di-crop</label>
-            <input id="pdfCropPages" type="text" placeholder="Contoh: 2-10, 15 (berdasarkan nomor halaman asli)" />
-          </div>
+        <div class="pdf-editor-layout">
           <div class="pdf-preview-wrap">
             <div class="pdf-preview-toolbar">
               <div class="pdf-preview-nav">
                 <button id="pdfPrevPageBtn" type="button" class="btn btn-secondary btn-sm" title="Halaman sebelumnya">‹</button>
                 <span>Hal.</span>
-                <input id="pdfPreviewPageInput" type="number" min="1" value="1" />
+                <input id="pdfPreviewPageInput" aria-label="Nomor halaman" type="number" min="1" value="1" />
                 <span id="pdfPreviewPageTotal">/ 1</span>
                 <button id="pdfNextPageBtn" type="button" class="btn btn-secondary btn-sm" title="Halaman berikutnya">›</button>
+              </div>
+              <div class="pdf-preview-nav" role="group" aria-label="Perbesaran">
+                <button id="pdfZoomOut" type="button" class="btn btn-secondary btn-sm" aria-label="Perkecil">−</button>
+                <button id="pdfZoomReset" type="button" class="btn btn-secondary btn-sm" title="Sesuaikan lebar halaman">100%</button>
+                <button id="pdfZoomIn" type="button" class="btn btn-secondary btn-sm" aria-label="Perbesar">+</button>
               </div>
               <div class="pdf-preview-actions">
                 <button id="pdfToggleDeletePageBtn" type="button" class="btn btn-danger-outline btn-sm">Hapus Hal. Ini</button>
                 <button id="pdfResetCropBtn" type="button" class="btn btn-secondary btn-sm">Reset Crop</button>
               </div>
             </div>
-            <div class="pdf-preview-hint">Tarik (drag) kursor di atas halaman untuk memilih area yang <strong>disimpan</strong>. Area gelap di luar kotak akan dipotong.</div>
-            <div id="pdfCropStageWrap" class="pdf-crop-stage-wrap">
-              <div id="pdfPreviewLoading" class="pdf-preview-loading">Memuat preview halaman...</div>
-              <div id="pdfCropStage" class="pdf-crop-stage hidden">
-                <img id="pdfCropImg" alt="Preview halaman PDF" draggable="false" />
-                <div id="pdfCropRect" class="pdf-crop-rect hidden"></div>
-                <div id="pdfDeletedOverlay" class="pdf-deleted-overlay hidden">
-                  <span class="pdf-deleted-badge">Akan Dihapus</span>
+            <div id="pdfCropStageWrap" class="pdf-crop-stage-wrap" tabindex="0" aria-label="Pratinjau PDF, gulir untuk berpindah halaman">
+              <div id="pdfPageList"></div>
+            </div>
+            <div class="pdf-preview-hint">Gulir untuk melihat halaman lain. Geser titik biru untuk mengatur area yang disimpan. Klik angka zoom untuk menyesuaikan lebar.</div>
+          </div>
+          <div class="pdf-controls">
+            <details class="pdf-edit-section">
+              <summary>Metadata PDF</summary>
+              <div id="editPdfMetaGrid" class="pdf-meta-grid"></div>
+            </details>
+
+            <section class="pdf-edit-section">
+              <h4>Hapus Halaman</h4>
+              <div class="field">
+                <label for="pdfDeletePages">Nomor halaman yang akan dihapus (opsional)</label>
+                <input id="pdfDeletePages" type="text" placeholder="Contoh: 1, 3-5, 10 (kosongkan jika tidak ada)" />
+                <small>Gunakan nomor halaman asli (mulai dari 1), pisahkan dengan koma/rentang — atau langsung pilih lewat tombol <strong>Hapus Hal.</strong> di pratinjau.</small>
+                <div id="pdfDeleteSummary" class="pdf-delete-summary hidden"></div>
+              </div>
+            </section>
+
+            <section class="pdf-edit-section">
+              <h4>Crop Halaman PDF</h4>
+              <div class="options-grid">
+                <div class="field">
+                  <label for="pdfCropScope">Cakupan Crop</label>
+                  <select id="pdfCropScope">
+                    <option value="all">Semua halaman</option>
+                    <option value="selected">Halaman tertentu saja</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="pdfCropUnit">Satuan Margin</label>
+                  <select id="pdfCropUnit">
+                    <option value="percent">Persen (%)</option>
+                    <option value="pt">Points (pt)</option>
+                  </select>
                 </div>
               </div>
-            </div>
+              <div id="pdfCropPagesWrap" class="field hidden" style="margin-top:0.5rem;">
+                <label for="pdfCropPages">Nomor halaman yang di-crop</label>
+                <input id="pdfCropPages" type="text" placeholder="Contoh: 2-10, 15 (berdasarkan nomor halaman asli)" />
+              </div>
+              <div class="pdf-crop-grid" style="margin-top:0.6rem;">
+                <div class="field">
+                  <label for="pdfCropTop">Atas</label>
+                  <input id="pdfCropTop" type="number" min="0" max="45" step="0.5" value="0" />
+                </div>
+                <div class="field">
+                  <label for="pdfCropRight">Kanan</label>
+                  <input id="pdfCropRight" type="number" min="0" max="45" step="0.5" value="0" />
+                </div>
+                <div class="field">
+                  <label for="pdfCropBottom">Bawah</label>
+                  <input id="pdfCropBottom" type="number" min="0" max="45" step="0.5" value="0" />
+                </div>
+                <div class="field">
+                  <label for="pdfCropLeft">Kiri</label>
+                  <input id="pdfCropLeft" type="number" min="0" max="45" step="0.5" value="0" />
+                </div>
+              </div>
+              <small style="display:block; margin-top:0.4rem; color:var(--text-muted);">Isi 0 pada sisi yang tidak ingin dipotong. Crop memotong area <code>mediabox</code> &amp; <code>cropbox</code> berdasarkan nomor halaman asli.</small>
+            </section>
+            <button type="button" id="pdfDrawCrop" class="btn btn-secondary btn-sm" aria-pressed="false">Gambar area crop</button>
           </div>
-          <div class="pdf-crop-grid" style="margin-top:0.6rem;">
-            <div class="field">
-              <label for="pdfCropTop">Atas</label>
-              <input id="pdfCropTop" type="number" min="0" max="45" step="0.5" value="0" />
-            </div>
-            <div class="field">
-              <label for="pdfCropRight">Kanan</label>
-              <input id="pdfCropRight" type="number" min="0" max="45" step="0.5" value="0" />
-            </div>
-            <div class="field">
-              <label for="pdfCropBottom">Bawah</label>
-              <input id="pdfCropBottom" type="number" min="0" max="45" step="0.5" value="0" />
-            </div>
-            <div class="field">
-              <label for="pdfCropLeft">Kiri</label>
-              <input id="pdfCropLeft" type="number" min="0" max="45" step="0.5" value="0" />
-            </div>
-          </div>
-          <small style="display:block; margin-top:0.4rem; color:var(--text-muted);">Isi 0 pada sisi yang tidak ingin dipotong. Crop memotong area <code>mediabox</code> &amp; <code>cropbox</code> berdasarkan nomor halaman asli.</small>
-        </section>
+        </div>
       </div>
       <div class="modal-footer">
         <button id="cancelEditPdfBtn" type="button" class="btn btn-secondary btn-sm">Batal</button>

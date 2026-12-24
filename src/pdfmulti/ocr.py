@@ -298,7 +298,7 @@ class OCREngine:
 
         lang = self.resolve_languages()
         config = f"--psm {self.psm} --oem {self.oem}"
-        gray = image.convert("L")
+        gray = image if image.mode == "L" else image.convert("L")
         img_w, img_h = gray.size
         if img_w <= 0 or img_h <= 0:
             return [], 0.0, False

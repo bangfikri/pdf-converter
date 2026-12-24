@@ -209,6 +209,21 @@ class WebContractTests(unittest.IsolatedAsyncioTestCase):
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             self.assertEqual(archive.read("mimetype"), b"application/epub+zip")
 
+    async def test_editor_layout_and_legacy_preview(self):
+        source = create_digital_sample_pdf(self.root / "book.pdf")
+        headers = {"content-type": "multipart/form-data; boundary=test"}
+        file = (b'--test\r\nContent-Disposition: form-data; name="file"; filename="book.pdf"\r\n\r\n'
+                + source.read_bytes() + b"\r\n")
+        layout = b'--test\r\nContent-Disposition: form-data; name="include_layout"\r\n\r\n1\r\n'
+        status, _, raw = await self.request("POST", "/api/pdf/inspect", [file, layout, b"--test--\r\n"], headers)
+        self.assertEqual(status, 200)
+        info = json.loads(raw)
+        self.assertEqual(len(info["page_sizes"]), info["page_count"])
+        status, response, image = await self.request("POST", "/api/pdf/preview", [file, b"--test--\r\n"], headers)
+        self.assertEqual(status, 200)
+        self.assertEqual(response[b"content-type"], b"image/jpeg")
+        self.assertTrue(image.startswith(b"\xff\xd8"))
+
     async def test_system_counts_without_listing_outputs(self):
         self.manager.create_job(["epub"], {}, session_id=self.owner)
         with patch.object(self.manager, "list_jobs", side_effect=AssertionError):

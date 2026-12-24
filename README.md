@@ -19,7 +19,8 @@ Aplikasi Python modular untuk mengonversi dokumen PDF digital maupun hasil scan/
    - **Penghapusan Halaman Kosong Otomatis**: Mendeteksi dan menghapus halaman kosong **putih polos** maupun **hitam polos** secara otomatis (dapat dimatikan dengan `--keep-blank-pages`).
    - **Halaman Display & Pilihan Halaman Gambar**:
      - Secara otomatis menyimpan halaman dengan **font besar/sangat besar di tengah** (judul, pembatas bab) atau **bingkai desain 4 sisi** sebagai gambar utuh agar tata letak tidak berantakan.
-     - Halaman berlatar gelap dengan teks **berukuran normal/kecil** tetap di-OCR menjadi teks (dengan inversi grayscale otomatis agar akurasi tinggi).
+     - **Infografik PDF digital** — Saat *Pertahankan gambar & ikon konten* aktif, aplikasi menggabungkan bentuk vektor, gambar dan label teks di atas latar berwarna atau gelap menjadi satu ilustrasi. Deteksi tetap berjalan saat OCR dimatikan. Paragraf di luar ilustrasi dipertahankan sebagai teks. Halaman desain berlatar gelap penuh dapat menjadi satu gambar.
+     - Deteksi menggunakan posisi objek dan proporsi latar berwarna atau gelap. Diagram yang pucat, sangat rumit atau dipisahkan jarak lebar bisa terlewat. Untuk halaman PDF yang memiliki metadata rotasi, PyMuPDF menggunakan jalur ekstraksi biasa.
      - Mendukung pemilihan manual halaman yang wajib disimpan sebagai gambar (`--image-pages`) maupun halaman yang ingin dihapus (`--exclude-pages`).
    - **Perlindungan Gambar Kecil / Ikon & Masking OCR**: Gambar tertanam seukuran huruf/ikon maupun diagram (`>= 4×4 pt`) di-masking sebelum OCR agar tidak diubah menjadi karakter aneh, dan tetap disimpan sebagai gambar.
    - **Penghapusan Nomor Halaman Margin**: Menghapus nomor halaman tercetak (angka Arab, Romawi, dan label `Page X` / `Halaman X`) di margin atas, bawah, kiri, dan kanan sambil tetap melindungi nomor bab, daftar bernomor, tabel/gambar, rumus matematika, dan angka di dalam paragraf.
@@ -27,7 +28,7 @@ Aplikasi Python modular untuk mengonversi dokumen PDF digital maupun hasil scan/
    - **Optimasi Ukuran & Validasi**: Kompresi JPEG/PNG/WebP melalui Pillow, deduplikasi gambar berbasis SHA-256, CSS responsif, validasi struktur internal EPUB 3, serta integrasi opsional dengan **EPUBCheck**.
 
 2. **Editor PDF Pra-Konversi & Editor EPUB Pasca-Konversi (Web UI)**
-   - **Editor PDF Opsional (`pdf_editor.py`)**: Lihat metadata PDF, hapus halaman langsung dari pratinjau aktif (sinkron dua arah dengan input rentang halaman), dan *drag-to-crop* pratinjau visual sebelum konversi dijalankan.
+   - **Editor PDF Opsional (`pdf_editor.py`)**: Gulir seluruh halaman, atur zoom 50–250%, lihat metadata, tandai penghapusan dan geser delapan titik crop sebelum konversi.
    - **Editor EPUB (`epub_editor.py`)**: Modal 4 tab langsung di Web UI untuk memeriksa dan mengedit hasil EPUB setelah konversi selesai.
 
 3. **Antarmuka Web / PWA Modern**
@@ -40,7 +41,9 @@ Aplikasi Python modular untuk mengonversi dokumen PDF digital maupun hasil scan/
 4. **OCR Otomatis (PDF Scan & Digital)**
    - Deteksi otomatis keberadaan text layer per halaman.
    - Backend utama **Tesseract OCR** dengan dukungan bahasa fleksibel (`eng+ind`, `ind`, `eng`, dll.).
-   - Otomatis melakukan inversi warna grayscale pada halaman gelap (teks putih di atas latar hitam) sebelum OCR.
+   - Dengan **Aktifkan OCR otomatis** dan **Pertahankan gambar & ikon konten** aktif, aplikasi menyimpan infografik dengan bidang gelap, abu-abu atau berwarna yang saling terhubung sebagai satu gambar di posisi bacanya. Paragraf di luar gambar tetap bisa dicari. Teks dalam gambar tidak dapat dicari.
+   - Bila bidang tersebut memenuhi halaman, aplikasi menyimpan gambar utuh dan melewati Tesseract. Deteksi berdasarkan warna, ukuran dan jarak antarbagiannya. Diagram yang sangat pucat atau terpisah jauh bisa terlewat atau terbagi. Gunakan `--image-pages` untuk memastikan halaman tertentu selalu disimpan utuh.
+   - Jika ekstraksi gambar dimatikan, OCR tetap dapat membaca halaman gelap melalui inversi otomatis.
    - Deteksi otomatis hasil OCR teks Arab yang kacau (*garbled*) ketika opsi `--non-latin-as-image` aktif agar otomatis dipotong sebagai gambar.
    - Evaluasi tingkat kepercayaan (confidence) OCR; bila gagal atau di bawah ambang, halaman tetap disimpan sebagai gambar fallback agar informasi tidak hilang.
 
@@ -205,6 +208,17 @@ pip install -e .
 ## Menjalankan Versi Web / PWA (FastAPI + Uvicorn)
 
 Aplikasi menyertakan antarmuka **Web / PWA** yang ringan dan responsif sehingga Anda cukup mengunggah PDF (plus cover eksternal bila diinginkan), mengedit PDF jika perlu sebelum konversi, memilih seluruh opsi lewat form interaktif, memantau beban server serta progres & log real-time, melihat ringkasan parameter saat konversi selesai, lalu mengedit atau mengunduh hasilnya satuan maupun `.zip`.
+
+### Menggunakan editor PDF
+
+1. Pilih PDF dan tekan **Edit PDF**. Gulir pratinjau, gunakan panah, atau masukkan nomor halaman. Halaman aktif mengikuti posisi gulir. Tombol **−** dan **+** mengubah zoom per 25%. Klik angka zoom untuk kembali ke lebar panel.
+2. Geser empat sudut atau empat titik tengah sisi garis biru. Area gelap akan dipotong. Mouse juga bisa menggambar area langsung pada halaman. Di layar sentuh, pilih **Gambar area crop** sebelum menggambar agar usapan biasa tetap menggulir. **Reset Crop** mengembalikan semua margin ke nol.
+3. Pilih seluruh halaman atau rentang tertentu. Satu set margin berlaku untuk seluruh cakupan. Margin persen mengikuti ukuran masing-masing halaman, sedangkan pt memakai jarak tetap. Konversi antarunit menggunakan ukuran halaman aktif. Arah atas, kanan, bawah dan kiri mengikuti tampilan termasuk rotasi. Batas crop persen tetap 45% per sisi.
+4. Tombol **Hapus Hal.** dan kolom rentang saling memperbarui. Gunakan nomor halaman asli selama mengedit dan sisakan minimal satu halaman. **Download Hasil Edit** mengunduh salinan. **Terapkan untuk Konversi** mengganti berkas dalam daftar konversi. Setelah menghapus halaman, periksa kembali nomor pilihan gambar dan pengecualian karena keduanya belum dipetakan ulang.
+
+Editor mengirim PDF untuk inspeksi awal dan saat menyimpan edit. Selama gulir dan zoom, browser merender halaman di sekitar layar secara bergiliran dengan PDF.js lokal. File tetap membutuhkan memori pada perangkat pengguna. Bila halaman tidak dapat dirender secara lokal, **Muat halaman dari server** mengunggah PDF untuk satu preview JPEG melalui API lama. Koneksi server diperlukan untuk inspeksi dan pengeditan.
+
+Aset PDF.js 6.5.438 di `src/pdfmulti/web_static/vendor/pdfjs-6.5.438/` berasal dari paket npm `pdfjs-dist` (Apache-2.0). Modul dan worker dari `legacy/build` serta decoder JS JBIG2 dan OpenJPEG dari `wasm` disertakan bersama lisensinya. Aset dimuat sesuai kebutuhan dari origin aplikasi tanpa CDN atau instalasi Node di Raspberry Pi. Sertakan folder ini dan `pdf_preview.js` saat deployment. Server harus menyajikan `.mjs` sebagai JavaScript.
 
 ### 1. Instalasi dependensi Web
 
@@ -463,7 +477,7 @@ python3 -m pip install "reportlab>=4.0"
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 WEB_LOW_MEMORY=1 PYTHONPATH=src python3 -m unittest discover -s tests -q
 ```
-Saat ini terdapat **105 unit & integration test** (mencakup konversi batch, dialog OCR, masking gambar & ikon kecil, halaman display/border, `--image-pages`, `--exclude-pages`, penghapusan halaman kosong putih/hitam, cover eksternal, style font inline, TOC metadata-only, `--non-latin-as-image` & `--center-align-as-image`, auto-expand crop tinta, editor PDF pra-konversi, editor EPUB pasca-konversi, isolasi & batas sesi, perbaikan environment Calibre AZW3, eksekusi multi-tab paralel, persistensi `status.json` lintas worker, serta auto-cleanup & manual cleanup).
+Saat ini terdapat **123 unit & integration test** (mencakup konversi batch, dialog OCR, infografik scan dan digital, ilustrasi berlapis, masking gambar & ikon kecil, halaman display/border, `--image-pages`, `--exclude-pages`, penghapusan halaman kosong putih/hitam, cover eksternal, style font inline, TOC metadata-only, `--non-latin-as-image` & `--center-align-as-image`, auto-expand crop tinta, editor PDF pra-konversi, editor EPUB pasca-konversi, isolasi & batas sesi, perbaikan environment Calibre AZW3, eksekusi multi-tab paralel, persistensi `status.json` lintas worker, serta auto-cleanup & manual cleanup).
 
 ---
 
@@ -495,7 +509,7 @@ Saat ini terdapat **105 unit & integration test** (mencakup konversi batch, dial
    Gunakan `--jobs-dir /path/luar/project` atau environment variable `WEB_JOBS_DIR`, atau tekan tombol **Bersihkan Riwayat** di Web UI. Folder `output/_web_jobs/` juga otomatis dibersihkan setiap 1 jam (`--job-ttl-seconds 3600`).
 
 8. **Perubahan tombol/UI web belum muncul setelah update**:
-   Service worker (`sw.js`) menggunakan cache `pdf2ebook-shell-v20`. Lakukan hard refresh (`Ctrl+Shift+R` / `Cmd+Shift+R`) atau bersihkan data situs di browser jika tampilan lama masih tersimpan.
+   Service worker (`sw.js`) menggunakan cache `pdf2ebook-shell-v21`. Lakukan hard refresh (`Ctrl+Shift+R` / `Cmd+Shift+R`) atau bersihkan data situs di browser jika tampilan lama masih tersimpan.
 
 ---
 

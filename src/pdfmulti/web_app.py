@@ -1916,7 +1916,7 @@ def create_app():
         if not data:
             raise HTTPException(status_code=400, detail="File PDF kosong.")
         try:
-            info = inspect_pdf_bytes(data)
+            info = inspect_pdf_bytes(data, include_layout=form.get("include_layout") == "1")
             info["filename"] = safe_output_filename(getattr(pdf_file, "filename", "dokumen.pdf") or "dokumen.pdf")
             return info
         except Exception as exc:
@@ -1989,6 +1989,7 @@ def create_app():
                 crop_right=_f("crop_right", 0.0),
                 crop_bottom=_f("crop_bottom", 0.0),
                 crop_left=_f("crop_left", 0.0),
+                visual_margins=form.get("visual_margins") == "1",
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="Periksa dokumen dan parameter editor.") from exc

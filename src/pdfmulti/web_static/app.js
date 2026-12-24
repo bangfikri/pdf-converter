@@ -1530,32 +1530,28 @@
   let editPdfIndex = -1;
   let editPdfPageCount = 1;
   let editPdfCurrentPage = 1;
-  let editPdfPreviewObjectUrl = "";
+  let preview = null;
+  let editorController = null;
+  const cropFields = ["pdfCropTop", "pdfCropRight", "pdfCropBottom", "pdfCropLeft"];
+  let deletedPages = new Set();
+  let cropSelection = null;
 
   function parsePageRangesToSet(spec, maxPages) {
     const result = new Set();
     const raw = String(spec || "").trim();
     if (!raw) return result;
     const limit = Math.max(1, Number(maxPages) || 1);
-    raw.split(",").forEach((part) => {
-      const token = part.trim();
-      if (!token) return;
-      if (token.includes("-")) {
-        const bounds = token.split("-");
-        if (bounds.length === 2) {
-          const a = parseInt(bounds[0].trim(), 10);
-          const b = parseInt(bounds[1].trim(), 10);
-          if (!Number.isNaN(a) && !Number.isNaN(b)) {
-            const start = Math.max(1, Math.min(a, b));
-            const end = Math.min(limit, Math.max(a, b));
-            for (let p = start; p <= end; p++) result.add(p);
-          }
-        }
-      } else {
-        const n = parseInt(token, 10);
-        if (!Number.isNaN(n) && n >= 1 && n <= limit) result.add(n);
-      }
-    });
+    const ranges = [];
+    for (const token of raw.split(/[,;\s]+/)) {
+      if (!/^\d+(-\d+)?$/.test(token)) continue;
+      const [a, b = a] = token.split("-").map(Number);
+      ranges.push([Math.max(1, Math.min(a, b)), Math.min(limit, Math.max(a, b))]);
+    }
+    let through = 0;
+    for (const [start, end] of ranges.sort((a, b) => a[0] - b[0])) {
+      for (let n = Math.max(start, through + 1); n <= end; n++) result.add(n);
+      through = Math.max(through, end);
+    }
     return result;
   }
 
@@ -1579,109 +1575,52 @@
     return parts.join(", ");
   }
 
-  function updatePdfDeleteUi() {
-    const inputEl = $("pdfDeletePages");
+  function setCurrentPage(number) {
+    editPdfCurrentPage = number;
+    $("pdfPreviewPageInput").value = String(number);
+    $("pdfPrevPageBtn").disabled = number === 1;
+    $("pdfNextPageBtn").disabled = number === editPdfPageCount;
     const btn = $("pdfToggleDeletePageBtn");
-    const overlay = $("pdfDeletedOverlay");
-    const stage = $("pdfCropStage");
-    const summary = $("pdfDeleteSummary");
-    if (!inputEl || !btn) return;
-
-    const delSet = parsePageRangesToSet(inputEl.value, editPdfPageCount);
-    const isDeleted = delSet.has(editPdfCurrentPage);
-
-    btn.textContent = isDeleted
-      ? `Batalkan Hapus Hal. ${editPdfCurrentPage}`
-      : `Hapus Hal. ${editPdfCurrentPage}`;
-    btn.classList.toggle("btn-danger-active", isDeleted);
-    btn.classList.toggle("btn-danger-outline", !isDeleted);
-
-    if (overlay) overlay.classList.toggle("hidden", !isDeleted);
-    if (stage) stage.classList.toggle("is-marked-deleted", isDeleted);
-
-    if (summary) {
-      if (delSet.size > 0) {
-        summary.textContent = `${delSet.size} halaman akan dihapus: ${formatPageSetToRanges(delSet)}`;
-        summary.classList.remove("hidden");
-      } else {
-        summary.textContent = "";
-        summary.classList.add("hidden");
-      }
-    }
+    const removed = deletedPages.has(number);
+    btn.textContent = removed ? "Batalkan Hapus Hal. " + number : "Hapus Hal. " + number;
+    btn.classList.toggle("btn-danger-active", removed);
+    btn.classList.toggle("btn-danger-outline", !removed);
   }
 
-  function closeEditPdfModal() {
-    const modal = $("editPdfModal");
-    if (modal) modal.classList.add("hidden");
-    if (editPdfPreviewObjectUrl) {
-      URL.revokeObjectURL(editPdfPreviewObjectUrl);
-      editPdfPreviewObjectUrl = "";
-    }
-    editPdfIndex = -1;
+  function updatePdfDeleteUi() {
+    deletedPages = parsePageRangesToSet($("pdfDeletePages").value, editPdfPageCount);
+    setCurrentPage(editPdfCurrentPage);
+    const summary = $("pdfDeleteSummary");
+    summary.classList.toggle("hidden", !deletedPages.size);
+    summary.textContent = deletedPages.size >= editPdfPageCount
+      ? "Minimal 1 halaman harus tersisa di PDF."
+      : deletedPages.size + " halaman akan dihapus: " + formatPageSetToRanges(deletedPages);
+    updateCropRectFromInputs();
   }
 
   function updateCropRectFromInputs() {
-    const rect = $("pdfCropRect");
-    if (!rect) return;
-    if ($("pdfCropUnit").value !== "percent") {
-      rect.classList.add("hidden");
-      return;
-    }
-    const t = Math.max(0, Math.min(45, parseFloat($("pdfCropTop").value) || 0));
-    const r = Math.max(0, Math.min(45, parseFloat($("pdfCropRight").value) || 0));
-    const b = Math.max(0, Math.min(45, parseFloat($("pdfCropBottom").value) || 0));
-    const l = Math.max(0, Math.min(45, parseFloat($("pdfCropLeft").value) || 0));
-    if (t === 0 && r === 0 && b === 0 && l === 0) {
-      rect.classList.add("hidden");
-      return;
-    }
-    rect.style.top = `${t}%`;
-    rect.style.right = `${r}%`;
-    rect.style.bottom = `${b}%`;
-    rect.style.left = `${l}%`;
-    rect.classList.remove("hidden");
+    preview?.paint({
+      deleted: deletedPages,
+      selected: cropSelection,
+      unit: $("pdfCropUnit").value,
+      margins: cropFields.map(id => Math.max(0, Number($(id).value) || 0)),
+    });
   }
 
-  async function loadPdfPreviewPage(pageNum) {
-    const file = selectedPdfs[editPdfIndex];
-    if (!file) return;
-    const clamped = Math.max(1, Math.min(editPdfPageCount || 1, Number(pageNum) || 1));
-    editPdfCurrentPage = clamped;
-    $("pdfPreviewPageInput").value = String(clamped);
-    updatePdfDeleteUi();
-    $("pdfPreviewLoading").classList.remove("hidden");
-    $("pdfPreviewLoading").textContent = `Memuat preview halaman ${clamped}...`;
-    $("pdfCropStage").classList.add("hidden");
+  function updateCropSelection() {
+    const selected = $("pdfCropScope").value === "selected";
+    $("pdfCropPagesWrap").classList.toggle("hidden", !selected);
+    cropSelection = selected ? parsePageRangesToSet($("pdfCropPages").value, editPdfPageCount) : null;
+    updateCropRectFromInputs();
+  }
 
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("page", String(clamped));
-      const res = await fetch("/api/pdf/preview", { method: "POST", body: fd });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || "Gagal merender preview halaman.");
-      }
-      const totalHdr = Number(res.headers.get("X-PDF-Page-Count") || "0");
-      if (totalHdr > 0) {
-        editPdfPageCount = totalHdr;
-        $("pdfPreviewPageTotal").textContent = `/ ${editPdfPageCount}`;
-        $("pdfPreviewPageInput").max = String(editPdfPageCount);
-      }
-      const blob = await res.blob();
-      if (editPdfPreviewObjectUrl) URL.revokeObjectURL(editPdfPreviewObjectUrl);
-      editPdfPreviewObjectUrl = URL.createObjectURL(blob);
-      const img = $("pdfCropImg");
-      img.onload = () => {
-        $("pdfPreviewLoading").classList.add("hidden");
-        $("pdfCropStage").classList.remove("hidden");
-        updateCropRectFromInputs();
-        updatePdfDeleteUi();
-      };
-      img.src = editPdfPreviewObjectUrl;
-    } catch (err) {
-      $("pdfPreviewLoading").textContent = `Preview tidak tersedia: ${err.message || err}`;
-    }
+  function closeEditPdfModal() {
+    editorController?.abort();
+    editorController = null;
+    preview?.close();
+    preview = null;
+    $("editPdfModal").classList.add("hidden");
+    editPdfIndex = -1;
   }
 
   function renderPdfMetaGrid(info) {
@@ -1710,40 +1649,72 @@
   async function openEditPdfModal(idx) {
     const file = selectedPdfs[idx];
     if (!file) return;
+    closeEditPdfModal();
+    const controller = new AbortController();
+    editorController = controller;
     editPdfIndex = idx;
-
-    $("editPdfSubtitle").textContent = `${file.name} (${formatBytes(file.size)})`;
-    $("editPdfMetaGrid").innerHTML = "";
+    editPdfPageCount = editPdfCurrentPage = 1;
+    $("editPdfSubtitle").textContent = file.name + " (" + formatBytes(file.size) + ")";
+    $("editPdfMetaGrid").replaceChildren();
     $("editPdfLoading").classList.remove("hidden");
-    $("editPdfLoading").textContent = "Membaca metadata PDF...";
+    $("editPdfLoading").textContent = "Menyiapkan pratinjau PDF…";
     $("pdfDeletePages").value = "";
-    updatePdfDeleteUi();
     $("pdfCropScope").value = "all";
     $("pdfCropPages").value = "";
-    $("pdfCropPagesWrap").classList.add("hidden");
     $("pdfCropUnit").value = "percent";
-    ["pdfCropTop", "pdfCropRight", "pdfCropBottom", "pdfCropLeft"].forEach((id) => {
+    cropFields.forEach(id => {
       $(id).value = "0";
       $(id).max = "45";
     });
+    $("pdfPreviewPageTotal").textContent = "/ …";
+    $("pdfZoomReset").textContent = "100%";
+    $("pdfPreviewPageInput").max = "1";
+    $("pdfToggleDeletePageBtn").disabled = true;
+    $("downloadEditPdfBtn").disabled = $("applyEditPdfBtn").disabled = true;
     $("editPdfModal").classList.remove("hidden");
+    $("editPdfModal").querySelector(".modal-body").scrollTop = 0;
+    $("editPdfModal").querySelector("details").open = false;
+    updateCropSelection();
+    updatePdfDeleteUi();
 
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const res = await fetch("/api/pdf/inspect", { method: "POST", body: fd });
+      fd.append("include_layout", "1");
+      const res = await fetch("/api/pdf/inspect", { method: "POST", body: fd, signal: controller.signal });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || "Gagal membaca metadata PDF.");
+      if (!data.page_count || !data.page_sizes?.length) throw new Error("Data ukuran halaman tidak tersedia.");
+      const { PdfPreview } = await import("/static/pdf_preview.js");
+      if (controller.signal.aborted) return;
       renderPdfMetaGrid(data);
-      editPdfPageCount = Math.max(1, Number(data.page_count || 1));
-      editPdfCurrentPage = 1;
-      $("pdfPreviewPageTotal").textContent = `/ ${editPdfPageCount}`;
+      editPdfPageCount = data.page_count;
+      $("pdfPreviewPageTotal").textContent = "/ " + editPdfPageCount;
       $("pdfPreviewPageInput").max = String(editPdfPageCount);
-      $("pdfPreviewPageInput").value = "1";
       $("editPdfLoading").classList.add("hidden");
-      loadPdfPreviewPage(1);
+      $("pdfToggleDeletePageBtn").disabled = false;
+      $("downloadEditPdfBtn").disabled = $("applyEditPdfBtn").disabled = false;
+      preview = new PdfPreview(file, data.page_sizes, setCurrentPage, values => {
+        cropFields.forEach((id, i) => { $(id).value = String(values[i]); });
+        updateCropRectFromInputs();
+      });
+      updateCropSelection();
+      updatePdfDeleteUi();
+      await preview.open();
     } catch (err) {
-      $("editPdfLoading").textContent = `Gagal membaca metadata: ${err.message || err}`;
+      if (controller.signal.aborted) return;
+      if (preview) {
+        preview.failed = true;
+        preview.renderNext();
+      } else {
+        $("editPdfLoading").textContent = "Gagal membuka PDF. " + err.message;
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "btn btn-secondary btn-sm";
+        retry.textContent = "Coba lagi";
+        retry.onclick = () => openEditPdfModal(idx);
+        $("editPdfLoading").append(" ", retry);
+      }
     }
   }
 
@@ -1751,6 +1722,11 @@
     const file = selectedPdfs[editPdfIndex];
     if (!file) return;
 
+    if (deletedPages.size >= editPdfPageCount) {
+      showToast("Minimal 1 halaman harus tersisa di PDF.");
+      return;
+    }
+    const controller = editorController;
     const dlBtn = $("downloadEditPdfBtn");
     const applyBtn = $("applyEditPdfBtn");
     dlBtn.disabled = true;
@@ -1760,6 +1736,7 @@
       const fd = new FormData();
       fd.append("file", file);
       fd.append("delete_pages", $("pdfDeletePages").value.trim());
+      fd.append("visual_margins", "1");
       fd.append("crop_scope", $("pdfCropScope").value);
       fd.append("crop_pages", $("pdfCropPages").value.trim());
       fd.append("crop_unit", $("pdfCropUnit").value);
@@ -1768,12 +1745,13 @@
       fd.append("crop_bottom", $("pdfCropBottom").value || "0");
       fd.append("crop_left", $("pdfCropLeft").value || "0");
 
-      const res = await fetch("/api/pdf/edit", { method: "POST", body: fd });
+      const res = await fetch("/api/pdf/edit", { method: "POST", body: fd, signal: controller.signal });
       if (!res.ok) {
         const errData = await res.json().catch(() => ({}));
         throw new Error(errData.detail || "Gagal memproses edit PDF.");
       }
       const blob = await res.blob();
+      if (controller.signal.aborted || selectedPdfs[editPdfIndex] !== file) return;
       const outName = res.headers.get("X-PDF-Filename") || file.name.replace(/\.pdf$/i, "_edited.pdf");
       const outPages = res.headers.get("X-PDF-Output-Pages") || "?";
       const deletedCount = Number(res.headers.get("X-PDF-Deleted-Count") || "0");
@@ -1798,10 +1776,9 @@
         showToast(`PDF diperbarui untuk konversi (${outPages} hal, hapus ${deletedCount}, crop ${croppedCount}).`);
       }
     } catch (err) {
-      showToast(err.message || "Terjadi kesalahan saat mengedit PDF.");
+      if (!controller.signal.aborted) showToast(err.message || "Terjadi kesalahan saat mengedit PDF.");
     } finally {
-      dlBtn.disabled = false;
-      applyBtn.disabled = false;
+      if (!controller.signal.aborted) dlBtn.disabled = applyBtn.disabled = false;
     }
   }
 
@@ -1811,28 +1788,39 @@
     $("editPdfModal").addEventListener("click", (e) => {
       if (e.target === $("editPdfModal")) closeEditPdfModal();
     });
-    $("pdfCropScope").addEventListener("change", () => {
-      const isSelected = $("pdfCropScope").value === "selected";
-      $("pdfCropPagesWrap").classList.toggle("hidden", !isSelected);
-    });
+    $("pdfCropScope").addEventListener("change", updateCropSelection);
+    $("pdfCropPages").addEventListener("input", updateCropSelection);
     $("pdfCropUnit").addEventListener("change", () => {
-      const isPct = $("pdfCropUnit").value === "percent";
-      ["pdfCropTop", "pdfCropRight", "pdfCropBottom", "pdfCropLeft"].forEach((id) => {
-        $(id).max = isPct ? "45" : "500";
+      const percent = $("pdfCropUnit").value === "percent";
+      const size = preview?.sizes[editPdfCurrentPage - 1];
+      cropFields.forEach((id, i) => {
+        const input = $(id);
+        input.max = percent ? "45" : "500";
+        if (!size) return;
+        const factor = size[i % 2 ? 0 : 1] / 100;
+        const value = Number(input.value) * (percent ? 1 / factor : factor);
+        input.value = String(Math.min(Number(input.max), Math.round(value * 2) / 2));
       });
       updateCropRectFromInputs();
     });
-    ["pdfCropTop", "pdfCropRight", "pdfCropBottom", "pdfCropLeft"].forEach((id) => {
-      $(id).addEventListener("input", updateCropRectFromInputs);
+    cropFields.forEach(id => $(id).addEventListener("input", updateCropRectFromInputs));
+    $("pdfPrevPageBtn").addEventListener("click", () => preview?.goTo(editPdfCurrentPage - 1));
+    $("pdfNextPageBtn").addEventListener("click", () => preview?.goTo(editPdfCurrentPage + 1));
+    $("pdfPreviewPageInput").addEventListener("change", e => {
+      preview?.goTo(Number(e.target.value));
+      setCurrentPage(editPdfCurrentPage);
     });
-    $("pdfPrevPageBtn").addEventListener("click", () => {
-      if (editPdfCurrentPage > 1) loadPdfPreviewPage(editPdfCurrentPage - 1);
+    $("pdfPreviewPageInput").addEventListener("keydown", e => {
+      if (e.key === "Enter") e.currentTarget.blur();
     });
-    $("pdfNextPageBtn").addEventListener("click", () => {
-      if (editPdfCurrentPage < editPdfPageCount) loadPdfPreviewPage(editPdfCurrentPage + 1);
+    $("pdfZoomOut").addEventListener("click", () => preview?.layout(preview.zoom - 25));
+    $("pdfZoomIn").addEventListener("click", () => preview?.layout(preview.zoom + 25));
+    $("pdfZoomReset").addEventListener("click", () => preview?.layout(100));
+    $("pdfDrawCrop").addEventListener("click", e => {
+      preview?.setDrawing(e.currentTarget.getAttribute("aria-pressed") !== "true");
     });
-    $("pdfPreviewPageInput").addEventListener("change", (e) => {
-      loadPdfPreviewPage(Number(e.target.value) || 1);
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && editorController) closeEditPdfModal();
     });
     $("pdfDeletePages").addEventListener("input", updatePdfDeleteUi);
     $("pdfToggleDeletePageBtn").addEventListener("click", () => {
@@ -1853,75 +1841,11 @@
       updatePdfDeleteUi();
     });
     $("pdfResetCropBtn").addEventListener("click", () => {
-      ["pdfCropTop", "pdfCropRight", "pdfCropBottom", "pdfCropLeft"].forEach((id) => {
-        $(id).value = "0";
-      });
+      cropFields.forEach(id => { $(id).value = "0"; });
+      preview?.setDrawing(false);
       updateCropRectFromInputs();
     });
 
-    // Pointer-based drag-to-crop (mouse & touch)
-    const stage = $("pdfCropStage");
-    let dragActive = false;
-    let dragStartX = 0;
-    let dragStartY = 0;
-
-    function clampVal(v, min, max) {
-      return Math.max(min, Math.min(max, v));
-    }
-
-    function applyDragRect(clientX, clientY) {
-      const bounds = stage.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0) return;
-      const curX = clampVal(clientX - bounds.left, 0, bounds.width);
-      const curY = clampVal(clientY - bounds.top, 0, bounds.height);
-      const x1 = Math.min(dragStartX, curX);
-      const x2 = Math.max(dragStartX, curX);
-      const y1 = Math.min(dragStartY, curY);
-      const y2 = Math.max(dragStartY, curY);
-      if ((x2 - x1) < 8 || (y2 - y1) < 8) return;
-
-      const leftPct = Math.round(((x1 / bounds.width) * 100) * 2) / 2;
-      const rightPct = Math.round((((bounds.width - x2) / bounds.width) * 100) * 2) / 2;
-      const topPct = Math.round(((y1 / bounds.height) * 100) * 2) / 2;
-      const bottomPct = Math.round((((bounds.height - y2) / bounds.height) * 100) * 2) / 2;
-
-      $("pdfCropUnit").value = "percent";
-      ["pdfCropTop", "pdfCropRight", "pdfCropBottom", "pdfCropLeft"].forEach((id) => {
-        $(id).max = "45";
-      });
-      $("pdfCropLeft").value = String(clampVal(leftPct, 0, 45));
-      $("pdfCropRight").value = String(clampVal(rightPct, 0, 45));
-      $("pdfCropTop").value = String(clampVal(topPct, 0, 45));
-      $("pdfCropBottom").value = String(clampVal(bottomPct, 0, 45));
-      updateCropRectFromInputs();
-    }
-
-    stage.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 && e.pointerType === "mouse") return;
-      const bounds = stage.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0) return;
-      dragActive = true;
-      dragStartX = clampVal(e.clientX - bounds.left, 0, bounds.width);
-      dragStartY = clampVal(e.clientY - bounds.top, 0, bounds.height);
-      if (stage.setPointerCapture) {
-        try { stage.setPointerCapture(e.pointerId); } catch (_err) {}
-      }
-      e.preventDefault();
-    });
-    stage.addEventListener("pointermove", (e) => {
-      if (!dragActive) return;
-      applyDragRect(e.clientX, e.clientY);
-    });
-    ["pointerup", "pointercancel"].forEach((evName) => {
-      stage.addEventListener(evName, (e) => {
-        if (!dragActive) return;
-        applyDragRect(e.clientX, e.clientY);
-        dragActive = false;
-        if (stage.releasePointerCapture) {
-          try { stage.releasePointerCapture(e.pointerId); } catch (_err) {}
-        }
-      });
-    });
     $("downloadEditPdfBtn").addEventListener("click", () => submitEditPdf("download"));
     $("applyEditPdfBtn").addEventListener("click", () => submitEditPdf("apply"));
   }

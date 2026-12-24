@@ -32,6 +32,16 @@ class BBox:
     def cy(self) -> float:
         return (self.y0 + self.y1) / 2.0
 
+    def contains(self, other: BBox) -> bool:
+        return self.x0 <= other.x0 and self.y0 <= other.y0 and self.x1 >= other.x1 and self.y1 >= other.y1
+
+    def union(self, other: BBox) -> BBox:
+        return BBox(min(self.x0, other.x0), min(self.y0, other.y0),
+                    max(self.x1, other.x1), max(self.y1, other.y1))
+
+    def clipped(self, width: float, height: float) -> BBox:
+        return BBox(max(0, self.x0), max(0, self.y0), min(width, self.x1), min(height, self.y1))
+
 
 @dataclass
 class TextSpan:
@@ -143,6 +153,12 @@ class PageData:
     has_text_layer: bool = False
     fallback_image: Optional[ImageAsset] = None
     removed_page_numbers: list[str] = field(default_factory=list)
+    ocr_image_blocks: int = 0
+    digital_image_blocks: int = 0
+
+    @property
+    def panel_count(self) -> int:
+        return self.ocr_image_blocks + self.digital_image_blocks
 
 
 @dataclass

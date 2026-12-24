@@ -1,6 +1,7 @@
 """Lightweight pre-conversion PDF inspector, page deleter, and cropper (pypdf)."""
 
 import io
+import math
 import re
 from typing import Any
 
@@ -54,7 +55,7 @@ def _clean_meta_value(val: Any) -> str:
     return str(val).strip()
 
 
-def inspect_pdf_bytes(pdf_bytes: bytes) -> dict[str, Any]:
+def inspect_pdf_bytes(pdf_bytes: bytes, *, include_layout: bool = False) -> dict[str, Any]:
     """Read PDF metadata, page count, and first page dimensions without modifying the file."""
     reader = PdfReader(io.BytesIO(pdf_bytes))
     encrypted = bool(getattr(reader, "is_encrypted", False))
@@ -79,7 +80,7 @@ def inspect_pdf_bytes(pdf_bytes: bytes) -> dict[str, Any]:
             "height_mm": round(h_pt * _PT_TO_MM, 1),
         }
 
-    return {
+    info = {
         "page_count": page_count,
         "encrypted": encrypted,
         "size_bytes": len(pdf_bytes),
@@ -94,6 +95,19 @@ def inspect_pdf_bytes(pdf_bytes: bytes) -> dict[str, Any]:
             "mod_date": _clean_meta_value(meta.get("/ModDate")),
         },
     }
+
+    if include_layout:
+        sizes = []
+        for page in reader.pages:
+            box = page.cropbox or page.mediabox
+            width, height = float(box.width), float(box.height)
+            if not all(math.isfinite(v) and v > 0 for v in (width, height)):
+                raise ValueError("Ukuran halaman PDF tidak valid.")
+            if page.rotation % 180 == 90:
+                width, height = height, width
+            sizes.append((width, height))
+        info["page_sizes"] = sizes
+    return info
 
 
 def _apply_crop_to_page(
@@ -159,6 +173,7 @@ def edit_pdf_bytes(
     crop_right: float = 0.0,
     crop_bottom: float = 0.0,
     crop_left: float = 0.0,
+    visual_margins: bool = False,
 ) -> tuple[bytes, dict[str, Any]]:
     """Delete pages and/or crop margins in memory, returning ``(edited_pdf_bytes, summary)``."""
     reader = PdfReader(io.BytesIO(pdf_bytes))
@@ -198,14 +213,12 @@ def edit_pdf_bytes(
             continue
         page = reader.pages[idx]
         if has_crop_margin and page_num in crop_set:
-            if _apply_crop_to_page(
-                page,
-                crop_unit=crop_unit,
-                crop_top=crop_top,
-                crop_right=crop_right,
-                crop_bottom=crop_bottom,
-                crop_left=crop_left,
-            ):
+            # /Rotate turns the page clockwise. Map screen edges back to PDF coordinates.
+            margins = (crop_top, crop_right, crop_bottom, crop_left)
+            if visual_margins:
+                shift = (page.rotation % 360) // 90
+                margins = margins[shift:] + margins[:shift]
+            if _apply_crop_to_page(page, crop_unit, *margins):
                 cropped_count += 1
         writer.add_page(page)
 

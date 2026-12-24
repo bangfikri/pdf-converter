@@ -40,3 +40,8 @@ Thumbs.db
 .env
 .env.*
 ._*
+
+# AI
+.ai/
+AGENTS.md
+HANDOVER.md

@@ -5,9 +5,9 @@ from __future__ import annotations
 import math
 from typing import Optional
 
-from PIL import Image, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
-from .models import TextLine
+from .models import BBox, TextLine
 
 
 def bounded_render_scale(width: float, height: float, scale: float, max_pixels: int) -> float:
@@ -114,6 +114,160 @@ def is_dark_background(gray_img: Image.Image, threshold: float = 100.0) -> bool:
     thumb = gray_img.resize((120, 180), Image.Resampling.BILINEAR)
     median_val = float(ImageStat.Stat(thumb).median[0])
     return median_val < threshold
+
+
+def group_graphic_regions(graphics: list[BBox], width: float, height: float) -> list[BBox]:
+    """Join nearby painted objects, including adjacent tiles of a single figure."""
+    # Bound pairwise work on PDFs containing thousands of individual paths.
+    if len(graphics) > 512:
+        return []
+    gap_x, gap_y = min(14, width * 0.032), min(11, height * 0.017)
+    groups: list[BBox] = []
+    for graphic in graphics:
+        box = graphic.clipped(width, height)
+        if box.width < 1 or box.height < 1:
+            continue
+        i = 0
+        while i < len(groups):
+            other = groups[i]
+            if (box.x1 + gap_x < other.x0 or other.x1 + gap_x < box.x0
+                    or box.y1 + gap_y < other.y0 or other.y1 + gap_y < box.y0):
+                i += 1
+                continue
+            box = box.union(groups.pop(i))
+            i = 0
+        groups.append(box)
+    return [box for box in groups if box.width >= width * 0.16 and box.height >= height * 0.05
+            and box.width * box.height >= width * height * 0.02]
+
+
+def panel_label_bounds(box: BBox, lines: list[TextLine]) -> BBox | None:
+    """Include nearby axis titles styled like the labels, without absorbing body text."""
+    # Allow for fractional differences between a glyph's metrics and the
+    # painted edge of its cell, without including the next line of text.
+    box = BBox(box.x0 - 0.75, box.y0 - 0.75, box.x1 + 0.75, box.y1 + 0.75)
+    inside = [ln for ln in lines if box.contains(ln.bbox)]
+    if not inside:
+        return None
+    fonts = {name for ln in inside for name in ln.font_names}
+    bounds = box
+    for line in lines:
+        label = line.bbox
+        if not fonts.intersection(line.font_names):
+            continue
+        above = (0 <= box.y0 - label.y1 <= 16 and box.x0 <= label.cx <= box.x1
+                 and label.width < box.width * 0.6 and line.font_size > 1.15 * inside[0].font_size)
+        beside = (0 <= box.x0 - label.x1 <= 16 and box.y0 <= label.cy <= box.y1
+                  and label.height > 2 * label.width)
+        if above or beside:
+            bounds = bounds.union(label)
+    return bounds
+
+
+def shaded_fraction(image: Image.Image, box: tuple[int, int, int, int]) -> float:
+    """Estimate background coverage. Thin strokes on white paper occupy few cells."""
+    sample = image.resize((576, 576), Image.Resampling.BOX, box=box)
+    mask = sample.convert("L").point(lambda v: 255 if v < 230 else 0)
+    coverage = mask.resize((96, 96), Image.Resampling.BOX)
+    return sum(coverage.histogram()[165:]) / (96 * 96)
+
+
+def detect_ocr_panels(image: Image.Image) -> list[tuple[int, int, int, int]]:
+    """Locate large, connected shaded backgrounds in a scan, in source pixels."""
+    # Measure coverage within each cell, not just mean brightness. Black type
+    # on white paper should leave most cells below the coverage threshold.
+    cols, rows = 96, 144
+    preview = image.resize((cols * 6, rows * 6), Image.Resampling.BOX)
+    gray = preview.convert("L")
+    shaded = gray.point(lambda v: 255 if v < 195 else 0)
+    if preview.mode == "RGB":
+        red, green, blue = preview.split()
+        high = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+        low = ImageChops.darker(ImageChops.darker(red, green), blue)
+        colorful = ImageChops.subtract(high, low).point(lambda v: 255 if v >= 65 else 0)
+        colorful = ImageChops.darker(colorful, gray.point(lambda v: 255 if v < 230 else 0))
+        shaded = ImageChops.lighter(shaded, colorful)
+
+    coverage = shaded.resize((cols, rows), Image.Resampling.BOX)
+    solid = coverage.point(lambda v: 255 if v >= 165 else 0)
+    # Remove narrow lines, then bridge small gaps between bands of one diagram.
+    mask = solid.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(5))
+    pixels = mask.load()
+    boxes = []
+    for y in range(rows):
+        for x in range(cols):
+            if not pixels[x, y]:
+                continue
+            pixels[x, y] = 0
+            stack = [(x, y)]
+            left = right = x
+            top = bottom = y
+            area = 0
+            while stack:
+                u, v = stack.pop()
+                area += 1
+                left, right = min(left, u), max(right, u)
+                top, bottom = min(top, v), max(bottom, v)
+                for i, j in ((u - 1, v), (u + 1, v), (u, v - 1), (u, v + 1)):
+                    if 0 <= i < cols and 0 <= j < rows and pixels[i, j]:
+                        pixels[i, j] = 0
+                        stack.append((i, j))
+
+            w, h = right - left + 1, bottom - top + 1
+            if w < cols * 0.18 or h < rows * 0.06 or area < cols * rows * 0.02:
+                continue
+            if area < w * h * 0.4:  # Sparse frames around prose.
+                continue
+            # Refine the vertical edges on the preview so padding doesn't cut
+            # into a nearby line of prose or a page number just below a panel.
+            band = shaded.crop((left * 6, top * 6, (right + 1) * 6, (bottom + 1) * 6))
+            profile = band.resize((1, band.height), Image.Resampling.BOX)
+            bounds = profile.point(lambda v: 255 if v >= 20 else 0).getbbox()
+            if not bounds:
+                continue
+            # Include narrow arrow tips removed by the minimum filter.
+            box = (
+                max(0, (left - 1) * image.width // cols),
+                max(0, (top * 6 + bounds[1] - 1) * image.height // preview.height),
+                min(image.width, math.ceil((right + 2) * image.width / cols)),
+                min(image.height, math.ceil((top * 6 + bounds[3] + 1) * image.height / preview.height)),
+            )
+            boxes.append(box)
+    return boxes
+
+
+def scan_panel_boxes(
+    scan: Image.Image, embedded: list[BBox], width: float, height: float, mask_embedded: bool,
+) -> list[tuple[int, int, int, int]]:
+    """Combine pixel detection with the original boundaries of layered posters."""
+    sx, sy = scan.width / width, scan.height / height
+    stacks = []
+    if len(embedded) > 1:
+        for group in group_graphic_regions(embedded, width, height):
+            if group.width * group.height >= width * height * 0.8:
+                continue
+            # Two almost coextensive images, e.g. a poster and its shadow.
+            layers = sum(group.contains(bb) and bb.width * bb.height > group.width * group.height * 0.6
+                         for bb in embedded)
+            if layers >= 2:
+                stacks.append(group)
+    boxes = [
+        (math.floor(bb.x0 * sx), math.floor(bb.y0 * sy),
+         min(scan.width, math.ceil(bb.x1 * sx)), min(scan.height, math.ceil(bb.y1 * sy)))
+        for bb in stacks
+    ]
+    for rect in detect_ocr_panels(scan):
+        if rect == (0, 0, scan.width, scan.height):
+            return [rect]
+        x0, y0, x1, y1 = rect
+        panel = BBox(x0 / sx, y0 / sy, x1 / sx, y1 / sy)
+        if any(bb.x0 <= panel.cx <= bb.x1 and bb.y0 <= panel.cy <= bb.y1 for bb in stacks):
+            continue
+        # A larger embedded illustration may also include labels on white.
+        if mask_embedded and any(bb.contains(panel) for bb in embedded):
+            continue
+        boxes.append(rect)
+    return boxes
 
 
 def has_outer_box_border(

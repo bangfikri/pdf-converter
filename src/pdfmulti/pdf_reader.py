@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 import uuid
 from pathlib import Path
 from typing import Callable, Optional
@@ -16,7 +17,11 @@ from .images import ImageOptimizer
 from .logger import ConversionCancelledError, PDFReadError
 from .models import BBox, DocumentData, DocumentMetadata, Footnote, HeadingEntry, ImageAsset, PageData, TextLine, TextSpan
 from .ocr import OCREngine
-from .page_layout import bounded_render_scale, expand_crop_box_to_ink, group_lines_for_image_crop, is_blank_page, parse_page_selection, should_preserve_page_as_image
+from .page_layout import (
+    bounded_render_scale, detect_ocr_panels, expand_crop_box_to_ink, group_graphic_regions,
+    group_lines_for_image_crop, is_blank_page, panel_label_bounds, parse_page_selection,
+    scan_panel_boxes, shaded_fraction, should_preserve_page_as_image,
+)
 from .page_number import PageNumberRemover
 from .text_extractor import ContinuousFlowBuilder, estimate_body_font_size
 
@@ -166,7 +171,7 @@ class PDFAnalyzer:
                 page_body_lines.append([])
                 continue
 
-            if preserve_display and page.page_index > 0 and not page.ocr_failed:
+            if preserve_display and page.page_index > 0 and not page.ocr_failed and not page.panel_count:
                 try:
                     preview_img = self.render_page_image(path, page.page_index, dpi=72)
                 except Exception:
@@ -335,6 +340,8 @@ class PDFAnalyzer:
         stats = {
             "page_count": len(pages),
             "ocr_pages": sum(1 for p in pages if p.used_ocr),
+            "digital_image_blocks": sum(p.digital_image_blocks for p in pages),
+            "ocr_image_blocks": sum(p.ocr_image_blocks for p in pages),
             "ocr_failed_pages": sum(1 for p in pages if p.ocr_failed),
             "removed_page_numbers": removed_pn_count,
             "footnotes_count": len(all_footnotes),
@@ -478,55 +485,153 @@ class PDFAnalyzer:
             deduplicate=False,
         )
 
+    def _preserve_digital_panels(
+        self,
+        page: PageData,
+        graphics: list[BBox],
+        render: Callable[[int], Image.Image],
+    ) -> None:
+        """Flatten shaded graphics and their native text together in reading order."""
+        candidates = []
+        for group in group_graphic_regions(graphics, page.width, page.height):
+            bounds = panel_label_bounds(group, page.lines)
+            if bounds:
+                candidates.append(bounds.clipped(page.width, page.height))
+        if not candidates:
+            return
+
+        # Render only pages with overlapping text and graphics. Reuse this
+        # bounded render for both the background check and the final crops.
+        try:
+            raster = render(int(self.config.get("epub", "display_page_dpi", 180)))
+        except Exception:
+            self.logger.warning("Render diagram halaman %d gagal, ekstraksi biasa digunakan.", page.page_index + 1)
+            return
+        sx, sy = raster.width / page.width, raster.height / page.height
+        regions = []
+        for box in candidates:
+            crop = (math.floor(box.x0 * sx), math.floor(box.y0 * sy),
+                    min(raster.width, math.ceil(box.x1 * sx)), min(raster.height, math.ceil(box.y1 * sy)))
+            coverage = shaded_fraction(raster, crop)
+            if self.image_optimizer.is_full_page_image(box, page.width, page.height) and coverage < 0.6:
+                # A searchable scan may have one page-sized bitmap under all
+                # text. Only its shaded panels belong in the illustration.
+                for rect in detect_ocr_panels(raster):
+                    left, top, right, bottom = rect
+                    panel = BBox(left / sx, top / sy, right / sx, bottom / sy)
+                    if any(panel.contains(ln.bbox) for ln in page.lines):
+                        regions.append((panel, rect))
+            elif coverage >= 0.18:
+                regions.append((box, crop))
+
+        for number, (box, crop) in enumerate(regions, 1):
+            whole_page = crop == (0, 0, raster.width, raster.height)
+            asset = self.image_optimizer.process_image(
+                raster if whole_page else raster.crop(crop),
+                asset_id=f"digital_panel_{page.page_index + 1}_{number}",
+                page_index=page.page_index,
+                bbox=box,
+                deduplicate=False,
+            )
+            if asset:
+                # Never discard text or embedded images if encoding failed.
+                page.images.append(asset)
+                page.digital_image_blocks += 1
+                page.lines = [ln for ln in page.lines if not box.contains(ln.bbox)]
+
     def _maybe_run_ocr(
         self,
-        page_index: int,
-        width: float,
-        height: float,
+        page: PageData,
         rendered_pil_fn: Callable[[int], Image.Image],
-        existing_lines: list[TextLine],
-        exclude_bboxes: Optional[list[BBox]] = None,
-    ) -> tuple[list[TextLine], bool, bool, float, Optional[ImageAsset]]:
-        min_chars = int(self.config.get("ocr", "min_text_chars_per_page", 35))
-        existing_chars = sum(len(ln.text.strip()) for ln in existing_lines)
-        has_text = existing_chars >= min_chars
-        if has_text:
-            return existing_lines, False, False, 100.0, None
+        exclude_bboxes: list[BBox],
+        extract_images: bool,
+    ) -> None:
+        """Populate OCR lines and inline images before extracting embedded assets."""
+        if page.has_text_layer:
+            page.ocr_confidence = 100.0
+            return
+        if not self.config.get("ocr", "enabled", True):
+            return
 
-        ocr_enabled = bool(self.config.get("ocr", "enabled", True))
-        if not ocr_enabled:
-            return existing_lines, False, False, 0.0, None
-
-        ocr_dpi = int(self.config.get("ocr", "dpi", 300))
         try:
-            pil_img = rendered_pil_fn(ocr_dpi)
+            scan = rendered_pil_fn(int(self.config.get("ocr", "dpi", 300)))
         except Exception as exc:
-            self.logger.error("Gagal merender halaman %d untuk OCR: %s", page_index + 1, exc)
-            return existing_lines, True, True, 0.0, None
+            self.logger.error("Gagal merender halaman %d untuk OCR: %s", page.page_index + 1, exc)
+            page.used_ocr = page.ocr_failed = True
+            return
 
-        ocr_lines, avg_conf, succeeded = self.ocr.run_on_image(
-            image=pil_img,
-            page_width_pts=width,
-            page_height_pts=height,
-            page_index=page_index,
+        panels: list[ImageAsset] = []
+        ocr_input = scan
+        if extract_images:
+            sx, sy = page.width / scan.width, page.height / scan.height
+            boxes = scan_panel_boxes(scan, exclude_bboxes, page.width, page.height, self.ocr.mask_embedded_images)
+            for number, box in enumerate(boxes, 1):
+                left, top, right, bottom = box
+                whole_page = box == (0, 0, scan.width, scan.height)
+                bbox = BBox(left * sx, top * sy, right * sx, bottom * sy)
+                asset = self.image_optimizer.process_image(
+                    scan if whole_page else scan.crop(box),
+                    asset_id=f"ocr_panel_{page.page_index + 1}_{number}",
+                    page_index=page.page_index,
+                    bbox=bbox,
+                    deduplicate=False,
+                )
+                if asset is None:
+                    continue
+                panels.append(asset)
+                if whole_page:
+                    break
+                # Mask only successfully encoded regions, before dark-page inversion.
+                # Keep the original RGB render intact for a possible page fallback.
+                if ocr_input is scan:
+                    ocr_input = scan.convert("L")
+                ocr_input.paste(255, box)
+
+        # A panel-only scan, including one with blank margins, needs no OCR.
+        if panels and (ocr_input is scan or ocr_input.getextrema()[0] >= 245):
+            page.lines = []
+            page.images = panels
+            page.ocr_image_blocks = len(panels)
+            return
+
+        page.used_ocr = True
+        lines, page.ocr_confidence, succeeded = self.ocr.run_on_image(
+            image=ocr_input,
+            page_width_pts=page.width,
+            page_height_pts=page.height,
+            page_index=page.page_index,
             exclude_bboxes=exclude_bboxes,
         )
         if succeeded:
-            return ocr_lines, True, False, avg_conf, None
+            page.lines = lines
+        else:
+            page.ocr_failed = True
+            if self.config.get("ocr", "fallback_render_page_on_failure", True):
+                page.fallback_image = self.image_optimizer.process_image(
+                    scan,
+                    asset_id=f"page_fallback_{page.page_index + 1}",
+                    page_index=page.page_index,
+                    bbox=BBox(0, 0, page.width, page.height),
+                    is_page_fallback=True,
+                    deduplicate=False,
+                )
+                if page.fallback_image and panels:
+                    # Even a short native header would otherwise hide the fallback.
+                    page.lines = []
+                    return
+        page.images.extend(panels)
+        page.ocr_image_blocks = len(panels)
 
-        fallback_asset: Optional[ImageAsset] = None
-        if bool(self.config.get("ocr", "fallback_render_page_on_failure", True)):
-            buf = io.BytesIO()
-            pil_img.save(buf, format="PNG")
-            fallback_asset = self.image_optimizer.process_bytes(
-                raw_bytes=buf.getvalue(),
-                asset_id=f"page_fallback_{page_index + 1}",
-                page_index=page_index,
-                bbox=BBox(0, 0, width, height),
-                is_page_fallback=True,
-                deduplicate=False,
-            )
-        return existing_lines, True, True, avg_conf, fallback_asset
+    @staticmethod
+    def _inside_panel(page: PageData, bbox: Optional[BBox]) -> bool:
+        """Avoid duplicating embedded graphics already captured in a panel."""
+        if not bbox or not page.panel_count:
+            return False
+        for asset in page.images[:page.panel_count]:
+            panel = asset.bbox
+            if panel and panel.contains(bbox.clipped(page.width, page.height)):
+                return True
+        return False
 
     def _extract_with_pymupdf(
         self,
@@ -679,43 +784,50 @@ class PDFAnalyzer:
                 def _render(dpi: int, p=page) -> Image.Image:
                     return self._render_pymupdf(p, dpi)
 
+                # Reuse placements for OCR masking and extraction. One xref can
+                # occur both inside a diagram and independently in the prose.
+                placements: dict[int, list[BBox]] = {}
                 exclude_bboxes: list[BBox] = []
                 for info in page.get_images(full=True):
                     xref = info[0]
+                    if xref in placements:
+                        continue
                     try:
-                        for r in page.get_image_rects(xref):
-                            bb = BBox(*map(float, r))
-                            if bb.width >= 4 and bb.height >= 4 and not self.image_optimizer.is_full_page_image(bb, width, height):
-                                exclude_bboxes.append(bb)
+                        placements[xref] = [BBox(*map(float, r)) for r in page.get_image_rects(xref)]
                     except Exception:
                         continue
+                    for bb in placements[xref]:
+                        if bb.width >= 4 and bb.height >= 4 and not self.image_optimizer.is_full_page_image(bb, width, height):
+                            exclude_bboxes.append(bb)
 
+                result = PageData(
+                    page_index, width, height, lines=lines, has_text_layer=has_text_layer, ocr_confidence=0.0
+                )
                 if page_index == 0 and total >= 2 and used_first_page_cover and not has_text_layer:
                     self.logger.info("Halaman 1 adalah cover gambar (tanpa text layer); OCR dilewati.")
-                    final_lines, used_ocr, ocr_failed, avg_conf, fallback_img = [], False, False, 0.0, None
+                    result.lines = []
                 else:
-                    final_lines, used_ocr, ocr_failed, avg_conf, fallback_img = self._maybe_run_ocr(
-                        page_index=page_index,
-                        width=width,
-                        height=height,
-                        rendered_pil_fn=_render,
-                        existing_lines=lines,
-                        exclude_bboxes=exclude_bboxes,
-                    )
-
-                page_images: list[ImageAsset] = []
-                # Skip page 0 embedded full-page cover duplicates if page 0 is used as cover
-                if extract_images and not ocr_failed:
-                    for info in page.get_images(full=True):
-                        xref = info[0]
+                    self._maybe_run_ocr(result, _render, exclude_bboxes, extract_images)
+                    if extract_images and has_text_layer and not page.rotation:
                         try:
-                            rects = page.get_image_rects(xref)
-                            bbox = BBox(*map(float, rects[0])) if rects else None
-                            # Avoid keeping full-page scan images when OCR/text succeeded
+                            graphics = [
+                                BBox(*rect) for kind, rect in page.get_bboxlog()
+                                if kind in ("fill-path", "fill-image", "fill-shade")
+                            ]
+                        except (RuntimeError, ValueError):
+                            self.logger.warning("Geometri ilustrasi halaman %d tidak tersedia.", page_index + 1)
+                        else:
+                            self._preserve_digital_panels(result, graphics, _render)
+
+                # Skip page 0 embedded full-page cover duplicates if page 0 is used as cover
+                if extract_images and not result.ocr_failed:
+                    for xref, rects in placements.items():
+                        try:
+                            bbox = next((bb for bb in rects if not self._inside_panel(result, bb)), None)
+                            if rects and bbox is None:
+                                continue
                             if self.image_optimizer.is_full_page_image(bbox, width, height):
-                                if page_index == 0 and used_first_page_cover:
-                                    continue
-                                if final_lines:
+                                if (page_index == 0 and used_first_page_cover) or result.lines or result.panel_count:
                                     continue
                             base = doc.extract_image(xref)
                             raw_bytes = base.get("image", b"")
@@ -728,24 +840,11 @@ class PDFAnalyzer:
                             )
                             if asset is not None:
                                 img_counter += 1
-                                page_images.append(asset)
+                                result.images.append(asset)
                         except Exception:
                             continue
 
-                pages.append(
-                    PageData(
-                        page_index=page_index,
-                        width=width,
-                        height=height,
-                        lines=final_lines,
-                        images=page_images,
-                        used_ocr=used_ocr,
-                        ocr_failed=ocr_failed,
-                        ocr_confidence=avg_conf,
-                        has_text_layer=has_text_layer,
-                        fallback_image=fallback_img,
-                    )
-                )
+                pages.append(result)
 
             return metadata, pages, cover_image, metadata_toc
         finally:
@@ -893,22 +992,24 @@ class PDFAnalyzer:
                     if bb.width >= 4 and bb.height >= 4 and not self.image_optimizer.is_full_page_image(bb, width, height):
                         exclude_bboxes.append(bb)
 
+                result = PageData(
+                    page_index, width, height, lines=lines, has_text_layer=has_text_layer, ocr_confidence=0.0
+                )
                 if page_index == 0 and total >= 2 and used_first_page_cover and not has_text_layer:
                     self.logger.info("Halaman 1 adalah cover gambar (tanpa text layer); OCR dilewati.")
-                    final_lines, used_ocr, ocr_failed, avg_conf, fallback_img = [], False, False, 0.0, None
+                    result.lines = []
                 else:
-                    final_lines, used_ocr, ocr_failed, avg_conf, fallback_img = self._maybe_run_ocr(
-                        page_index=page_index,
-                        width=width,
-                        height=height,
-                        rendered_pil_fn=_render,
-                        existing_lines=lines,
-                        exclude_bboxes=exclude_bboxes,
-                    )
+                    self._maybe_run_ocr(result, _render, exclude_bboxes, extract_images)
+                    if extract_images and has_text_layer and plumber_doc is not None and pdfium_doc is not None:
+                        graphics = [
+                            BBox(obj["x0"], obj["top"], obj["x1"], obj["bottom"])
+                            for obj in (*raw_img_entries, *pl_page.rects, *pl_page.curves)
+                            if obj.get("fill", True)
+                        ]
+                        self._preserve_digital_panels(result, graphics, _render)
 
-                page_images: list[ImageAsset] = []
                 # Extract cropped inline illustrations safely (skip full-page scans when text exists)
-                if extract_images and not ocr_failed and raw_img_entries and pdfium_doc is not None:
+                if extract_images and not result.ocr_failed and raw_img_entries and pdfium_doc is not None:
                     page_pil = None
                     for entry in raw_img_entries:
                         x0 = float(entry.get("x0", 0.0))
@@ -921,8 +1022,10 @@ class PDFAnalyzer:
                         if self.image_optimizer.is_full_page_image(bbox, width, height):
                             if page_index == 0 and used_first_page_cover:
                                 continue
-                            if final_lines:
+                            if result.lines or result.panel_count:
                                 continue
+                        if self._inside_panel(result, bbox):
+                            continue
                         try:
                             if page_pil is None:
                                 page_pil = _render(150)
@@ -948,24 +1051,11 @@ class PDFAnalyzer:
                             )
                             if asset is not None:
                                 img_counter += 1
-                                page_images.append(asset)
+                                result.images.append(asset)
                         except Exception:
                             continue
 
-                pages.append(
-                    PageData(
-                        page_index=page_index,
-                        width=width,
-                        height=height,
-                        lines=final_lines,
-                        images=page_images,
-                        used_ocr=used_ocr,
-                        ocr_failed=ocr_failed,
-                        ocr_confidence=avg_conf,
-                        has_text_layer=has_text_layer,
-                        fallback_image=fallback_img,
-                    )
-                )
+                pages.append(result)
 
             return metadata, pages, cover_image, metadata_toc
         finally:
@@ -985,24 +1075,31 @@ class PDFAnalyzer:
         if not words:
             return []
 
-        words.sort(key=lambda w: (round(float(w["top"]), 1), float(w["x0"])))
+        # Keep rotated axis labels and margin text out of horizontal table rows.
+        def word_position(word):
+            if not word.get("upright", True):
+                return (1, round(float(word["x0"]), 1), -float(word["top"]))
+            return (0, round(float(word["top"]), 1), float(word["x0"]))
+
+        words.sort(key=word_position)
         lines_raw: list[list[dict]] = []
         tolerance = 3.2
 
         for w in words:
-            top = float(w["top"])
             if not lines_raw:
                 lines_raw.append([w])
                 continue
-            prev_top = float(lines_raw[-1][0]["top"])
-            if abs(top - prev_top) <= tolerance:
+            direction, position, _ = word_position(w)
+            prev_direction, prev_position, _ = word_position(lines_raw[-1][0])
+            if direction == prev_direction and abs(position - prev_position) <= tolerance:
                 lines_raw[-1].append(w)
             else:
                 lines_raw.append([w])
 
         lines: list[TextLine] = []
         for group in lines_raw:
-            group.sort(key=lambda w: float(w["x0"]))
+            if group[0].get("upright", True):
+                group.sort(key=lambda w: float(w["x0"]))
             text = " ".join(w["text"] for w in group).strip()
             if not text:
                 continue

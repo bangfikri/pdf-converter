@@ -3,7 +3,7 @@
 import io
 import unittest
 
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen import canvas
 
 from pdfmulti.pdf_editor import edit_pdf_bytes, inspect_pdf_bytes, parse_page_spec, render_pdf_page_preview_bytes
@@ -38,6 +38,27 @@ class TestPdfEditor(unittest.TestCase):
         self.assertEqual(info["metadata"]["subject"], "Uji Edit PDF")
         self.assertAlmostEqual(info["first_page_size"]["width_pt"], 400.0, places=1)
         self.assertAlmostEqual(info["first_page_size"]["height_pt"], 600.0, places=1)
+
+    def test_visual_crop_matches_rotated_preview(self):
+        writer = PdfWriter()
+        for rotation in (0, 90, 180, 270):
+            page = writer.add_blank_page(width=400, height=600)
+            if rotation:
+                page.rotate(rotation)
+        buf = io.BytesIO()
+        writer.write(buf)
+        raw = buf.getvalue()
+        self.assertNotIn("page_sizes", inspect_pdf_bytes(raw))
+        info = inspect_pdf_bytes(raw, include_layout=True)
+        self.assertEqual(info["page_sizes"], [(400, 600), (600, 400)] * 2)
+
+        edited, _ = edit_pdf_bytes(raw, crop_top=10, visual_margins=True)
+        boxes = [tuple(page.cropbox) for page in PdfReader(io.BytesIO(edited)).pages]
+        self.assertEqual(boxes, [(0, 0, 400, 540), (40, 0, 400, 600),
+                                 (0, 60, 400, 600), (0, 0, 360, 600)])
+        legacy, _ = edit_pdf_bytes(raw, crop_top=10)
+        for page in PdfReader(io.BytesIO(legacy)).pages:
+            self.assertEqual(tuple(page.cropbox), (0, 0, 400, 540))
 
     def test_delete_pages_and_crop_all_percent(self):
         raw = _make_sample_pdf(num_pages=4, size=(400, 600))

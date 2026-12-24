@@ -69,44 +69,63 @@ class ImageOptimizer:
         try:
             with Image.open(io.BytesIO(raw_bytes)) as img:
                 img.load()
+                asset = self.process_image(img, asset_id, page_index, bbox, is_cover, is_page_fallback, deduplicate)
+                if asset and deduplicate and not is_cover:
+                    self._seen_digests.add(raw_digest)
+                return asset
+        except Exception:
+            return None
+
+    def process_image(
+        self,
+        img: Image.Image,
+        asset_id: str,
+        page_index: int,
+        bbox: Optional[BBox] = None,
+        is_cover: bool = False,
+        is_page_fallback: bool = False,
+        deduplicate: bool = True,
+    ) -> Optional[ImageAsset]:
+        """Encode an owned raster directly. Optimization may resize it in place."""
+        try:
+            width, height = img.size
+            # Ignore only 1-3px spacer/hairline artifacts; preserve small letter/icon-sized images
+            if not is_cover and (width < 4 or height < 4):
+                return None
+
+            has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
+            max_w = self.cover_max_width if is_cover else self.max_width
+            max_h = max(self.max_height, int(max_w * 1.8)) if is_cover else self.max_height
+            quality = self.cover_quality if is_cover else self.quality
+
+            if self.optimize and (width > max_w or height > max_h):
+                img.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
                 width, height = img.size
-                # Ignore only 1-3px spacer/hairline artifacts; preserve small letter/icon-sized images
-                if not is_cover and (width < 4 or height < 4):
-                    return None
 
-                has_alpha = img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info)
-                max_w = self.cover_max_width if is_cover else self.max_width
-                max_h = max(self.max_height, int(max_w * 1.8)) if is_cover else self.max_height
-                quality = self.cover_quality if is_cover else self.quality
-
-                if self.optimize and (width > max_w or height > max_h):
-                    img.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
-                    width, height = img.size
-
-                out_fmt = "PNG" if (has_alpha and not is_cover) else self.output_format
-                if out_fmt == "JPEG" and img.mode not in ("RGB", "L"):
-                    bg = Image.new("RGB", img.size, (255, 255, 255))
-                    if has_alpha:
-                        rgba = img.convert("RGBA")
-                        bg.paste(rgba, mask=rgba.split()[-1])
-                        img = bg
-                    else:
-                        img = img.convert("RGB")
-
-                buf = io.BytesIO()
-                save_kwargs: dict = {}
-                if out_fmt == "JPEG":
-                    ext, mime = "jpg", "image/jpeg"
-                    save_kwargs = {"quality": quality, "optimize": True, "progressive": True}
-                elif out_fmt == "WEBP":
-                    ext, mime = "webp", "image/webp"
-                    save_kwargs = {"quality": quality, "method": 4}
+            out_fmt = "PNG" if (has_alpha and not is_cover) else self.output_format
+            if out_fmt == "JPEG" and img.mode not in ("RGB", "L"):
+                bg = Image.new("RGB", img.size, (255, 255, 255))
+                if has_alpha:
+                    rgba = img.convert("RGBA")
+                    bg.paste(rgba, mask=rgba.split()[-1])
+                    img = bg
                 else:
-                    ext, mime = "png", "image/png"
-                    save_kwargs = {"optimize": True}
+                    img = img.convert("RGB")
 
-                img.save(buf, format=out_fmt, **save_kwargs)
-                optimized_bytes = buf.getvalue()
+            buf = io.BytesIO()
+            save_kwargs: dict = {}
+            if out_fmt == "JPEG":
+                ext, mime = "jpg", "image/jpeg"
+                save_kwargs = {"quality": quality, "optimize": True, "progressive": True}
+            elif out_fmt == "WEBP":
+                ext, mime = "webp", "image/webp"
+                save_kwargs = {"quality": quality, "method": 4}
+            else:
+                ext, mime = "png", "image/png"
+                save_kwargs = {"optimize": True}
+
+            img.save(buf, format=out_fmt, **save_kwargs)
+            optimized_bytes = buf.getvalue()
         except Exception:
             return None
 
@@ -115,7 +134,6 @@ class ImageOptimizer:
             return None
 
         if deduplicate and not is_cover:
-            self._seen_digests.add(raw_digest)
             self._seen_digests.add(final_digest)
 
         filename = f"images/{asset_id}.{ext}"
