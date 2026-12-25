@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entry point for Universal PDF Multi-Format Ebook Converter."""
+"""Entry point for PDF Converter."""
 
 from __future__ import annotations
 

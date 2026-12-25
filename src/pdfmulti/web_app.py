@@ -1,4 +1,4 @@
-"""Lightweight FastAPI web server and PWA backend for Universal PDF Multi-Format Ebook Converter."""
+"""Lightweight FastAPI web server and PWA backend for PDF Converter."""
 
 import argparse
 import asyncio
@@ -581,8 +581,7 @@ class JobRecord:
             for item in summary.get("formats", []):
                 message = ""
                 if not item.get("success"):
-                    message = ("Gagal membuat AZW3. Periksa ketersediaan Calibre."
-                               if item.get("format") == "azw3" else "Gagal membuat format ini.")
+                    message = "Gagal membuat EPUB."
                 formats.append({**item, "warnings": [], "message": message})
             data["summaries"].append({
                 **summary, "error": _public_error(summary.get("error")), "formats": formats,
@@ -613,8 +612,8 @@ def _public_logs(lines: list[str]) -> list[str]:
         timestamp, level, message = parts
         if level == "INFO" and message.startswith((
             "Membaca PDF ", "Halaman ", "Analisis selesai:", "EPUB 3 berhasil dibuat",
-            "Menjalankan konversi AZW3:", "Server di-restart", "Server sedang di-restart",
-            "XTC ", "XTCH ", "XTCZ ", "[",
+            "Server di-restart", "Server sedang di-restart",
+            "[",
         )) and not any(c in message for c in ("/", "\\", "\n", "\r")):
             result.append(line)
         elif level in ("ERROR", "WARNING"):
@@ -1101,7 +1100,7 @@ class JobManager:
                                     "filename": f.name,
                                     "format": fmt,
                                     "size_bytes": f.stat().st_size,
-                                    "experimental": fmt in ("xtc", "xtch", "xtcz"),
+                                    "experimental": False,
                                     "download_url": f"/api/jobs/{rec.job_id}/download/{f.name}",
                                 }
                             )
@@ -1367,7 +1366,7 @@ class JobManager:
                             if not f["success"] and f["message"]:
                                 first_err = f["message"]
                                 break
-                rec.error = first_err or "Periksa log proses dan pastikan dependensi format (mis. Calibre untuk AZW3) tersedia."
+                rec.error = first_err or "Periksa log proses konversi EPUB."
         except Exception:
             logger.exception("Kesalahan saat memproses job web %s", rec.job_id)
             rec.status = "failed"
@@ -1384,96 +1383,8 @@ class JobManager:
 
 
 
-def _read_cpu_temperature_c() -> Optional[float]:
-    """Read CPU/SoC temperature in Celsius on Linux/Raspberry Pi; returns None if unavailable."""
-    thermal_root = Path("/sys/class/thermal")
-    if thermal_root.exists():
-        candidates: list[tuple[int, float]] = []
-        for zone in sorted(thermal_root.glob("thermal_zone*")):
-            temp_file = zone / "temp"
-            if not temp_file.exists():
-                continue
-            try:
-                raw = temp_file.read_text(encoding="utf-8").strip()
-                val = float(raw)
-                if val > 200:
-                    val /= 1000.0
-                if 0.0 < val < 150.0:
-                    ztype = ""
-                    type_file = zone / "type"
-                    if type_file.exists():
-                        ztype = type_file.read_text(encoding="utf-8").strip().lower()
-                    priority = 0 if any(k in ztype for k in ("cpu", "soc", "x86_pkg", "k10temp", "tctl")) else 1
-                    candidates.append((priority, round(val, 1)))
-            except Exception:
-                continue
-        if candidates:
-            candidates.sort(key=lambda item: item[0])
-            return candidates[0][1]
-
-    # Raspberry Pi fallback via vcgencmd
-    if shutil.which("vcgencmd"):
-        try:
-            res = subprocess.run(
-                ["vcgencmd", "measure_temp"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-                check=False,
-            )
-            m = re.search(r"([0-9]+(?:\.[0-9]+)?)", res.stdout or "")
-            if m:
-                val = float(m.group(1))
-                if 0.0 < val < 150.0:
-                    return round(val, 1)
-        except Exception:
-            pass
-    return None
-
-
-def _read_memory_info() -> dict[str, Optional[float]]:
-    """Read RAM usage from /proc/meminfo on Linux; returns None values elsewhere."""
-    meminfo = Path("/proc/meminfo")
-    if meminfo.exists():
-        try:
-            vals: dict[str, int] = {}
-            for line in meminfo.read_text(encoding="utf-8").splitlines():
-                parts = line.split()
-                if len(parts) >= 2:
-                    key = parts[0].rstrip(":")
-                    vals[key] = int(parts[1])  # kB
-            total_kb = vals.get("MemTotal", 0)
-            if total_kb > 0:
-                avail_kb = vals.get("MemAvailable")
-                if avail_kb is None:
-                    avail_kb = vals.get("MemFree", 0) + vals.get("Buffers", 0) + vals.get("Cached", 0)
-                used_kb = max(0, total_kb - avail_kb)
-                return {
-                    "ram_used_mb": round(used_kb / 1024.0, 1),
-                    "ram_total_mb": round(total_kb / 1024.0, 1),
-                    "ram_percent": round((used_kb / total_kb) * 100.0, 1),
-                }
-        except Exception:
-            pass
-    return {"ram_used_mb": None, "ram_total_mb": None, "ram_percent": None}
-
-
 def get_server_stats(job_ttl_seconds: int = DEFAULT_JOB_TTL_SECONDS) -> dict[str, Any]:
-    """Return lightweight host load, memory, temperature, and app runtime/TTL metrics."""
-    cpu_cores = os.cpu_count() or 1
-    load_1m = load_5m = load_15m = cpu_load_pct = None
-    try:
-        l1, l5, l15 = os.getloadavg()
-        load_1m = round(l1, 2)
-        load_5m = round(l5, 2)
-        load_15m = round(l15, 2)
-        cpu_load_pct = round(min(999.0, (l1 / cpu_cores) * 100.0), 1)
-    except (AttributeError, OSError):
-        pass
-
-    mem = _read_memory_info()
-    temp_c = _read_cpu_temperature_c()
-
+    """Return app runtime and job TTL metrics."""
     sys_uptime: Optional[int] = None
     proc_uptime = Path("/proc/uptime")
     if proc_uptime.exists():
@@ -1483,15 +1394,6 @@ def get_server_stats(job_ttl_seconds: int = DEFAULT_JOB_TTL_SECONDS) -> dict[str
             pass
 
     return {
-        "cpu_cores": cpu_cores,
-        "cpu_load_1m": load_1m,
-        "cpu_load_5m": load_5m,
-        "cpu_load_15m": load_15m,
-        "cpu_load_pct": cpu_load_pct,
-        "ram_used_mb": mem["ram_used_mb"],
-        "ram_total_mb": mem["ram_total_mb"],
-        "ram_percent": mem["ram_percent"],
-        "temp_c": temp_c,
         "app_uptime_seconds": int(max(0, time.time() - _APP_START_TIME)),
         "system_uptime_seconds": sys_uptime,
         "job_ttl_seconds": max(0, int(job_ttl_seconds)),
@@ -1647,7 +1549,7 @@ def create_app():
             job_manager.begin_shutdown()
 
     app = FastAPI(
-        title="Universal PDF Multi-Format Ebook Converter",
+        title="PDF Converter",
         version="1.0.0",
         lifespan=lifespan,
     )
@@ -2107,7 +2009,7 @@ def create_app():
             raise HTTPException(status_code=404, detail="File hasil tidak ditemukan.")
         fmt = target.parent.name if target.parent != rec.output_dir else target.suffix.lstrip(".")
         info = inspect_output_file(target, format_name=fmt)
-        # Fallback metadata from job summary if non-EPUB (e.g., AZW3)
+        # Fallback metadata from job summary
         if not info["metadata"] and rec.summaries:
             first_summary = rec.summaries[0]
             if first_summary.get("title"):
@@ -2279,7 +2181,7 @@ def create_app():
 def cli_main() -> None:
     parser = argparse.ArgumentParser(
         prog="pdfmulti-web",
-        description="Jalankan antarmuka Web/PWA Universal PDF Multi-Format Ebook Converter (FastAPI + Uvicorn).",
+        description="Jalankan antarmuka Web/PWA PDF Converter (FastAPI + Uvicorn).",
     )
     parser.add_argument("--host", default="0.0.0.0", help="Host listen (default: 0.0.0.0 agar bisa diakses dari LAN/HP).")
     parser.add_argument("--port", type=int, default=8000, help="Port server web (default: 8000).")

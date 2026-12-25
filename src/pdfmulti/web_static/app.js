@@ -109,9 +109,7 @@
       const items = [
         { label: `PDF (${data.pdf_backend || "-"})`, ok: deps.pdf_backend },
         { label: "Tesseract OCR", ok: deps.tesseract_ocr },
-        { label: "Calibre (AZW3)", ok: deps.calibre_ebook_convert },
         { label: "EPUBCheck", ok: deps.epubcheck },
-        { label: "LZ4 (XTCZ)", ok: deps.lz4 },
       ];
       $("depPills").innerHTML = items
         .map((it) => `<span class="pill ${it.ok ? "ok" : "warn"}">${it.ok ? "✓" : "!"} ${escapeHtml(it.label)}</span>`)
@@ -173,16 +171,10 @@
   document.querySelectorAll('input[name="formats"]').forEach((cb) => {
     cb.addEventListener("change", syncFormatTiles);
   });
-  $("selectAllFormatsBtn").addEventListener("click", () => {
-    const boxes = Array.from(document.querySelectorAll('input[name="formats"]'));
-    const allChecked = boxes.every((b) => b.checked);
-    boxes.forEach((b, i) => { b.checked = allChecked ? i === 0 : true; });
-    syncFormatTiles();
-  });
 
   // PDF upload & drag-drop
   function updateCtaState() {
-    const hasFormats = document.querySelectorAll('input[name="formats"]:checked').length > 0;
+    const hasFormats = true;
     const ready = selectedPdfs.length > 0 && hasFormats;
     $("convertBtn").disabled = !ready;
     if (selectedPdfs.length === 0) {
@@ -298,7 +290,7 @@
 
   // Collect all options into JSON payload
   function collectOptions() {
-    const formats = Array.from(document.querySelectorAll('input[name="formats"]:checked')).map((el) => el.value);
+    const formats = ["epub"];
     return {
       formats,
       image_only_pages: $("imageOnlyPages").value.trim(),
@@ -1451,58 +1443,21 @@
   }
 
   async function loadServerStats() {
-    const cpuEl = $("statCpu");
-    if (!cpuEl) return;
+    const upEl = $("statUptime");
+    const ttlEl = $("statTtl");
+    if (!upEl && !ttlEl) return;
     try {
       const res = await fetch("/api/system", { cache: "no-store" });
       if (!res.ok) return;
       const d = await res.json();
 
-      if (d.cpu_load_1m !== null && d.cpu_load_1m !== undefined) {
-        const pct = d.cpu_load_pct !== null && d.cpu_load_pct !== undefined ? ` (${d.cpu_load_pct}%)` : "";
-        cpuEl.textContent = `${Number(d.cpu_load_1m).toFixed(2)} / ${d.cpu_cores}c${pct}`;
-        const pctNum = Number(d.cpu_load_pct || 0);
-        setChipLevel(cpuEl, pctNum >= 90 ? "danger" : pctNum >= 70 ? "warn" : "");
-      } else {
-        cpuEl.textContent = "N/A";
-        setChipLevel(cpuEl, "");
-      }
-
-      const ramEl = $("statRam");
-      if (ramEl) {
-        if (d.ram_used_mb !== null && d.ram_total_mb) {
-          const usedGb = (Number(d.ram_used_mb) / 1024).toFixed(2);
-          const totalGb = (Number(d.ram_total_mb) / 1024).toFixed(2);
-          ramEl.textContent = `${usedGb}/${totalGb} GB (${d.ram_percent}%)`;
-          const rp = Number(d.ram_percent || 0);
-          setChipLevel(ramEl, rp >= 90 ? "danger" : rp >= 75 ? "warn" : "");
-        } else {
-          ramEl.textContent = "N/A";
-          setChipLevel(ramEl, "");
-        }
-      }
-
-      const tempEl = $("statTemp");
-      if (tempEl) {
-        if (d.temp_c !== null && d.temp_c !== undefined) {
-          const t = Number(d.temp_c);
-          tempEl.textContent = `${t.toFixed(1)}°C`;
-          setChipLevel(tempEl, t >= 80 ? "danger" : t >= 68 ? "warn" : "");
-        } else {
-          tempEl.textContent = "N/A";
-          setChipLevel(tempEl, "");
-        }
-      }
-
-      const upEl = $("statUptime");
       if (upEl) {
         upEl.textContent = formatDurationShort(d.app_uptime_seconds);
         if (d.system_uptime_seconds !== null && d.system_uptime_seconds !== undefined) {
-          upEl.parentElement.title = `Uptime OS: ${formatDurationShort(d.system_uptime_seconds)} | Host: ${d.hostname || "-"}`;
+          upEl.parentElement.title = `Uptime OS: ${formatDurationShort(d.system_uptime_seconds)}`;
         }
       }
 
-      const ttlEl = $("statTtl");
       if (ttlEl) {
         const activeInfo = (d.active_jobs || d.queued_jobs)
           ? ` (${d.active_jobs} jalan, ${d.queued_jobs} antri)`

@@ -1,4 +1,4 @@
-"""Command-line interface for Universal PDF Multi-Format Ebook Converter."""
+"""Command-line interface for PDF Converter."""
 
 from __future__ import annotations
 
@@ -30,8 +30,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pdfmulti",
         description=(
-            "Universal PDF Multi-Format Ebook Converter — "
-            "Konversi satu PDF atau seluruh PDF di dalam folder ke EPUB 3, Kindle AZW3, Xteink XTC/XTCH/XTCZ."
+            "PDF Converter — "
+            "Konversi satu PDF atau seluruh PDF di dalam folder ke EPUB 3."
         ),
     )
     parser.add_argument(
@@ -56,7 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="formats",
         default="epub",
         help=(
-            f"Format output, pisahkan dengan koma (contoh: epub,azw3,xtc) atau 'all'. "
+            f"Format output (saat ini hanya mendukung: epub). "
             f"Didukung: {', '.join(SUPPORTED_FORMATS)}."
         ),
     )
@@ -172,7 +172,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--check-deps",
         action="store_true",
-        help="Periksa ketersediaan backend PDF, Tesseract, Calibre, EPUBCheck, dan LZ4.",
+        help="Periksa ketersediaan backend PDF, Tesseract, dan EPUBCheck.",
     )
     parser.add_argument(
         "--log-level",
@@ -249,9 +249,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("Status Dependensi:")
         print(f"  - Backend PDF ({engine.analyzer.available_backend()}): {'OK' if deps['pdf_backend'] else 'MISSING'}")
         print(f"  - Tesseract OCR: {'OK' if deps['tesseract_ocr'] else 'MISSING'}")
-        print(f"  - Calibre (ebook-convert / AZW3): {'OK' if deps['calibre_ebook_convert'] else 'MISSING'}")
         print(f"  - EPUBCheck: {'OK' if deps['epubcheck'] else 'MISSING'}")
-        print(f"  - LZ4 (kompresi XTCZ): {'OK' if deps['lz4'] else 'OPSIONAL (tidak terpasang)'}")
         if not args.input_path and not args.input_dir:
             return 0
 

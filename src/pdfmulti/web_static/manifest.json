@@ -1,7 +1,7 @@
 {
-  "name": "Universal PDF Ebook Converter",
-  "short_name": "PDF2Ebook",
-  "description": "Konversi PDF digital maupun scan/OCR menjadi EPUB 3, Kindle AZW3, dan Xteink XTC/XTCH/XTCZ.",
+  "name": "PDF Converter",
+  "short_name": "PDF Converter",
+  "description": "Konversi PDF digital maupun scan/OCR menjadi EPUB 3.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f8fafc",

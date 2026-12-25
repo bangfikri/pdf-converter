@@ -29,7 +29,6 @@ class TestIntegrationPipeline(unittest.TestCase):
                 "general": {"output_dir": str(self.tmp_dir / "out"), "log_dir": str(self.tmp_dir / "logs")},
                 "epub": {"footnote_font_ratio": 0.82, "validate_epubcheck": True},
                 "ocr": {"enabled": True, "languages": "eng", "dpi": 200, "min_ocr_confidence": 35.0},
-                "xteink": {"width": 240, "height": 400, "render_dpi": 96},
             }
         )
         self.engine = ConversionEngine(config=self.config)
@@ -106,28 +105,3 @@ class TestIntegrationPipeline(unittest.TestCase):
         bad_pdf = create_corrupted_pdf(self.tmp_dir / "broken.pdf")
         with self.assertRaises(PDFReadError):
             self.engine.convert(bad_pdf, formats=["epub"], output_dir=self.tmp_dir / "out")
-
-    def test_xteink_and_kindle_backends(self):
-        pdf = create_digital_sample_pdf(self.tmp_dir / "multi_sample.pdf")
-        _doc, results = self.engine.convert(
-            pdf,
-            formats=["xtc", "xtch", "xtcz", "azw3"],
-            output_dir=self.tmp_dir / "out",
-        )
-        by_fmt = {r.format_name: r for r in results}
-
-        for fmt, expected_magic in (("xtc", b"XTC\x00"), ("xtch", b"XTCH"), ("xtcz", b"XTZ4")):
-            self.assertTrue(by_fmt[fmt].success, msg=f"{fmt} gagal: {by_fmt[fmt].message}")
-            self.assertTrue(by_fmt[fmt].experimental)
-            self.assertEqual(by_fmt[fmt].output_path.read_bytes()[:4], expected_magic)
-
-        # Kindle AZW3 should succeed if Calibre exists, otherwise return clear diagnostic failure
-        if self.engine.kindle_encoder.is_available():
-            self.assertTrue(by_fmt["azw3"].success)
-        else:
-            self.assertFalse(by_fmt["azw3"].success)
-            self.assertIn("Calibre", by_fmt["azw3"].message)
-
-
-if __name__ == "__main__":
-    unittest.main()

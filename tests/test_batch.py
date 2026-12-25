@@ -33,7 +33,6 @@ class TestBatchAndNaming(unittest.TestCase):
                     "use_metadata_title_filename": True,
                 },
                 "ocr": {"enabled": True, "languages": "eng", "dpi": 180, "min_ocr_confidence": 35.0},
-                "xteink": {"width": 200, "height": 320, "render_dpi": 96},
             }
         )
         self.engine = ConversionEngine(config=self.config)
@@ -68,7 +67,7 @@ class TestBatchAndNaming(unittest.TestCase):
 
         outcomes = self.engine.convert_batch(
             source=self.pdf_dir,
-            formats=["epub", "xtc"],
+            formats=["epub"],
             output_dir=self.out_dir,
         )
         self.assertEqual(len(outcomes), 4)
@@ -80,7 +79,6 @@ class TestBatchAndNaming(unittest.TestCase):
 
         # Per-format subfolders created with metadata-title filenames and duplicate suffix
         epub_files = sorted(p.name for p in (self.out_dir / "epub").glob("*.epub"))
-        xtc_files = sorted(p.name for p in (self.out_dir / "xtc").glob("*.xtc"))
 
         self.assertEqual(
             epub_files,
@@ -88,14 +86,6 @@ class TestBatchAndNaming(unittest.TestCase):
                 "Panduan Arsitektur Ebook (2).epub",
                 "Panduan Arsitektur Ebook.epub",
                 "Scanned OCR Sample.epub",
-            ],
-        )
-        self.assertEqual(
-            xtc_files,
-            [
-                "Panduan Arsitektur Ebook (2).xtc",
-                "Panduan Arsitektur Ebook.xtc",
-                "Scanned OCR Sample.xtc",
             ],
         )
 

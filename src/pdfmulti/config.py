@@ -53,7 +53,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "line_height": 1.55,
         "validate_epubcheck": True,
         "default_language": "id",
-        "default_publisher": "Universal PDF Multi-Format Ebook Converter",
+        "default_publisher": "PDF Converter",
     },
     "ocr": {
         "enabled": True,
@@ -80,21 +80,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "bottom_zone_ratio": 0.72,
         "max_font_ratio_to_body": 0.92,
         "link_in_text_markers": True,
-    },
-    "kindle": {
-        "enabled": True,
-        "backend": "ebook-convert",
-        "extra_args": ["--output-profile", "kindle_pw3", "--smarten-punctuation"],
-    },
-    "xteink": {
-        "enabled": True,
-        "device_preset": "xteink-x4",
-        "width": 480,
-        "height": 800,
-        "dithering": True,
-        "xtcz_block_size": 4096,
-        "render_dpi": 150,
-        "reading_direction": 0,
     },
 }
 
@@ -157,11 +142,6 @@ class ConfigManager:
         ocr = self.data["ocr"]
         ocr["dpi"] = max(72, min(600, int(ocr.get("dpi", 300))))
         ocr["min_ocr_confidence"] = max(0.0, min(100.0, float(ocr.get("min_ocr_confidence", 40.0))))
-
-        xt = self.data["xteink"]
-        xt["width"] = max(120, min(4096, int(xt.get("width", 480))))
-        xt["height"] = max(120, min(4096, int(xt.get("height", 800))))
-        xt["xtcz_block_size"] = max(512, min(65536, int(xt.get("xtcz_block_size", 4096))))
 
     def get(self, section: str, key: str, default: Any = None) -> Any:
         return self.data.get(section, {}).get(key, default)

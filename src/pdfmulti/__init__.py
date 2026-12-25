@@ -1,4 +1,4 @@
-"""Universal PDF Multi-Format Ebook Converter."""
+"""PDF Converter."""
 
 __version__ = "1.0.0"
 __all__ = ["__version__"]

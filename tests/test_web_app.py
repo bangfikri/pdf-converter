@@ -48,8 +48,8 @@ class WebAppTests(unittest.TestCase):
             self.assertIsNone(resolve_job_file(root, "tidak_ada.epub"))
 
     def test_parse_formats_option(self) -> None:
-        self.assertEqual(parse_formats_option("epub, xtc, invalid, epub"), ["epub", "xtc"])
-        self.assertEqual(parse_formats_option(["all"]), ["epub", "azw3", "xtc", "xtch", "xtcz"])
+        self.assertEqual(parse_formats_option("epub, xtc, invalid, epub"), ["epub"])
+        self.assertEqual(parse_formats_option(["all"]), ["epub"])
         self.assertEqual(parse_formats_option([]), ["epub"])
 
     def test_build_config_overrides_maps_all_features(self) -> None:
@@ -83,25 +83,6 @@ class WebAppTests(unittest.TestCase):
     def test_web_app_has_no_future_annotations(self) -> None:
         src = (Path(__file__).resolve().parents[1] / "src" / "pdfmulti" / "web_app.py").read_text(encoding="utf-8")
         self.assertNotIn("from __future__ import annotations", src)
-
-    def test_kindle_encoder_strips_virtualenv_from_env(self) -> None:
-        import os
-        from pdfmulti.kindle_encoder import KindleEncoder
-
-        with patch.dict(
-            os.environ,
-            {
-                "VIRTUAL_ENV": "/tmp/fake_venv",
-                "PYTHONPATH": "/tmp/fake_src",
-                "PATH": "/tmp/fake_venv/bin:/usr/bin:/bin",
-            },
-            clear=False,
-        ):
-            clean = KindleEncoder._build_clean_env()
-            self.assertNotIn("VIRTUAL_ENV", clean)
-            self.assertNotIn("PYTHONPATH", clean)
-            self.assertNotIn("/tmp/fake_venv/bin", clean.get("PATH", ""))
-            self.assertIn("/usr/bin", clean.get("PATH", ""))
 
     def test_job_manager_disk_persistence_across_workers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -324,11 +305,6 @@ class WebAppTests(unittest.TestCase):
             ])
             self.assertEqual([c["depth"] for c in info["chapters"]], [0, 1, 0])
 
-            xtc_path = Path(tmp) / "sample.xtc"
-            xtc_path.write_bytes(b"XTG")
-            xtc_info = inspect_output_file(xtc_path, format_name="xtc")
-            self.assertFalse(xtc_info["supported"])
-            self.assertTrue(bool(xtc_info["note"]))
 
     def test_cancel_queued_job_skips_execution(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -368,7 +344,7 @@ class WebAppTests(unittest.TestCase):
                 "ocr_languages": "ind",
                 "toc_from_metadata_only": False,
                 "image_quality": 90,
-                "formats": ["azw3"],  # not in Section 3 -> ignored
+                "formats": ["epub"],  # not in Section 3 -> ignored
             })
             self.assertEqual(saved["ocr_dpi"], 200)
             self.assertNotIn("formats", saved)

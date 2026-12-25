@@ -332,7 +332,7 @@ class PDFAnalyzer:
             metadata.language = str(self.config.get("epub", "default_language", "id"))
         if not metadata.publisher:
             metadata.publisher = str(
-                self.config.get("epub", "default_publisher", "Universal PDF Multi-Format Ebook Converter")
+                self.config.get("epub", "default_publisher", "PDF Converter")
             )
         if not metadata.identifier:
             metadata.identifier = f"urn:uuid:{uuid.uuid4()}"
@@ -386,7 +386,7 @@ class PDFAnalyzer:
         return page.render(scale=scale).to_pil().convert("RGB")
 
     def render_page_image(self, pdf_path: Path | str, page_index: int, dpi: int = 150) -> Image.Image:
-        """Render a single PDF page to a PIL Image (used for covers, OCR, and Xteink)."""
+        """Render a single PDF page to a PIL Image (used for covers, OCR, and inline image crops)."""
         path = Path(pdf_path)
         if pymupdf is not None:
             doc = pymupdf.open(path)

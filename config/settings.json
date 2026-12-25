@@ -32,7 +32,7 @@
     "line_height": 1.55,
     "validate_epubcheck": true,
     "default_language": "id",
-    "default_publisher": "Universal PDF Multi-Format Ebook Converter",
+    "default_publisher": "PDF Converter",
     "format_dialogue": true,
     "preserve_display_pages_as_image": true,
     "display_page_font_ratio": 1.65,
@@ -67,24 +67,5 @@
     "bottom_zone_ratio": 0.72,
     "max_font_ratio_to_body": 0.92,
     "link_in_text_markers": true
-  },
-  "kindle": {
-    "enabled": true,
-    "backend": "ebook-convert",
-    "extra_args": [
-      "--output-profile",
-      "kindle_pw3",
-      "--smarten-punctuation"
-    ]
-  },
-  "xteink": {
-    "enabled": true,
-    "device_preset": "xteink-x4",
-    "width": 480,
-    "height": 800,
-    "dithering": true,
-    "xtcz_block_size": 4096,
-    "render_dpi": 150,
-    "reading_direction": 0
   }
 }

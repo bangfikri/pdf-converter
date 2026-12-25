@@ -1,4 +1,4 @@
-# Universal PDF Multi-Format Ebook Converter
+# PDF Converter
 
 Aplikasi Python modular untuk mengonversi dokumen PDF digital maupun hasil scan/OCR menjadi berbagai format ebook yang rapi, ringan, dan nyaman dibaca di perangkat e-reader. Tersedia dalam mode **CLI** maupun **Web / PWA (FastAPI + Uvicorn)**. Mendukung **CachyOS Linux (berbasis Arch Linux)**, **Ubuntu / Debian**, **Raspbian / Raspberry Pi OS**, dan **macOS**.
 
@@ -321,7 +321,7 @@ Contoh `/etc/systemd/system/pdfmulti-web.service` untuk Pi 3B dengan proxy lokal
 
 ```ini
 [Unit]
-Description=Universal PDF Multi-Format Ebook Converter (Web/PWA)
+Description=PDF Converter (Web/PWA)
 After=network-online.target
 Wants=network-online.target
 
@@ -512,7 +512,7 @@ Saat ini terdapat **125 unit & integration test** (mencakup konversi batch, dial
 
    Periksa tab Network. HTML baru yang memuat JavaScript lama bisa menghentikan inisialisasi sebelum permintaan ke `/api/health` dan `/api/system`. Bandingkan isi aset dan header `CF-Cache-Status` serta `Age` di domain publik dengan versi di server.
 
-   Versi `pdf2ebook-shell-v22` memakai `?v=22` untuk CSS, JavaScript utama, modul pratinjau dan service worker. Saat memperbarui frontend, naikkan angka di `index.html`, `CACHE_NAME` dan `APP_SHELL` di `sw.js` bersama-sama. Kirim backend dan seluruh aset dalam satu rilis. Pertahankan parameter `v` dalam kunci cache CDN. Hindari aturan yang memaksa cache untuk `/`, `/sw.js`, `/manifest.json` atau `/api/*`.
+   Versi `pdf2ebook-shell-v23` memakai `?v=22` untuk CSS, JavaScript utama, modul pratinjau dan service worker. Saat memperbarui frontend, naikkan angka di `index.html`, `CACHE_NAME` dan `APP_SHELL` di `sw.js` bersama-sama. Kirim backend dan seluruh aset dalam satu rilis. Pertahankan parameter `v` dalam kunci cache CDN. Hindari aturan yang memaksa cache untuk `/`, `/sw.js`, `/manifest.json` atau `/api/*`.
 
    Bila aset lama masih tersaji, gunakan [Custom Purge per URL di Cloudflare](https://developers.cloudflare.com/cache/how-to/purge-cache/purge-by-single-file/) untuk URL lama yang bermasalah, terutama `/static/app.js` dan `/static/styles.css`. Muat ulang paksa dengan Ctrl+Shift+R atau Cmd+Shift+R. Pastikan ketiga aset aplikasi memakai versi yang sama, API status kembali dipanggil dan editor dapat menampilkan PDF.
 

@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pdf-converter"
 version = "1.0.0"
-description = "Universal PDF Multi-Format Ebook Converter (EPUB 3, AZW3, XTC, XTCH, XTCZ) with CLI & Web/PWA"
+description = "PDF Converter (EPUB 3) with CLI & Web/PWA"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [
-    { name = "Universal PDF Multi-Format Project" }
+    { name = "PDF Converter Project" }
 ]
 dependencies = [
     "PyMuPDF>=1.24.0",
@@ -32,9 +32,6 @@ fallback = [
     "pdfplumber>=0.11.0",
     "pypdfium2>=4.25.0",
     "pypdf>=4.0.0",
-]
-xtcz = [
-    "lz4>=4.3.0",
 ]
 dev = [
     "reportlab>=4.0",

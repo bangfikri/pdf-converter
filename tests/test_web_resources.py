@@ -154,7 +154,14 @@ class WebContractTests(unittest.IsolatedAsyncioTestCase):
             status, headers, body = await self.request("GET", path)
             self.assertEqual(status, 200)
             self.assertEqual(headers[b"cache-control"], b"private, no-store")
-            self.assertIn("cpu_load_pct" if path == "/api/system" else "dependencies", json.loads(body))
+            payload = json.loads(body)
+            if path == "/api/system":
+                self.assertIn("app_uptime_seconds", payload)
+                self.assertIn("job_ttl_seconds", payload)
+                for removed in ("cpu_load_pct", "ram_used_mb", "temp_c"):
+                    self.assertNotIn(removed, payload)
+            else:
+                self.assertIn("dependencies", payload)
 
     async def test_ownership_and_private_snapshot(self):
         rec = self.manager.create_job(["epub"], {}, session_id=self.owner)

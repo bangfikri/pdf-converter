@@ -7,12 +7,12 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="PDF2Ebook" />
-  <title>Universal PDF Ebook Converter</title>
+  <meta name="apple-mobile-web-app-title" content="PDF Converter" />
+  <title>PDF Converter</title>
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=22" />
+  <link rel="stylesheet" href="/static/styles.css?v=23" />
 </head>
 <body>
   <div class="app-shell">
@@ -20,8 +20,8 @@
       <div class="brand">
         <img src="/static/icon-192.png" alt="Logo" class="brand-icon" />
         <div>
-          <h1>Universal PDF Ebook Converter</h1>
-          <p>Konversi PDF digital &amp; scan/OCR ke EPUB 3, AZW3, dan Xteink</p>
+          <h1>PDF Converter</h1>
+          <p>Konversi PDF digital &amp; scan/OCR ke EPUB 3</p>
         </div>
       </div>
       <div class="header-actions">
@@ -42,9 +42,6 @@
     </div>
 
     <div id="serverStatsBar" class="server-stats-bar" aria-label="Informasi beban server">
-      <span class="stat-chip"><strong>CPU</strong> <span id="statCpu">-</span></span>
-      <span class="stat-chip"><strong>RAM</strong> <span id="statRam">-</span></span>
-      <span class="stat-chip"><strong>Suhu</strong> <span id="statTemp">-</span></span>
       <span class="stat-chip"><strong>Runtime</strong> <span id="statUptime">-</span></span>
       <span class="stat-chip"><strong>TTL Job</strong> <span id="statTtl">-</span></span>
       <button id="refreshStatsBtn" type="button" class="stat-refresh-btn" title="Muat ulang status server">↻</button>
@@ -96,34 +93,13 @@
       <!-- 2. Format Output -->
       <section class="card">
         <h2 class="card-title">
-          <span>2. Pilih Format Output</span>
-          <button id="selectAllFormatsBtn" type="button" class="btn btn-secondary btn-sm">Pilih Semua</button>
+          <span>2. Format Output</span>
         </h2>
         <div class="format-grid" id="formatGrid">
           <label class="format-tile selected">
-            <input type="checkbox" name="formats" value="epub" checked />
+            <input type="checkbox" name="formats" value="epub" checked disabled />
             <strong>EPUB 3</strong>
-            <small>Continuous flow (rekomendasi)</small>
-          </label>
-          <label class="format-tile">
-            <input type="checkbox" name="formats" value="azw3" />
-            <strong>Kindle AZW3</strong>
-            <small>Perlu Calibre terpasang</small>
-          </label>
-          <label class="format-tile">
-            <input type="checkbox" name="formats" value="xtc" />
-            <strong>Xteink XTC</strong>
-            <small>1-bit monokrom (eksperimental)</small>
-          </label>
-          <label class="format-tile">
-            <input type="checkbox" name="formats" value="xtch" />
-            <strong>Xteink XTCH</strong>
-            <small>2-bit grayscale (eksperimental)</small>
-          </label>
-          <label class="format-tile">
-            <input type="checkbox" name="formats" value="xtcz" />
-            <strong>Xteink XTCZ</strong>
-            <small>XTZ4 kompresi (eksperimental)</small>
+            <small>Format output utama</small>
           </label>
         </div>
       </section>
@@ -603,6 +579,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/app.js?v=22"></script>
+  <script src="/static/app.js?v=23"></script>
 </body>
 </html>

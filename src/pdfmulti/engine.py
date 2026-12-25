@@ -1,11 +1,10 @@
-"""High-level orchestration engine for PDF multi-format conversion (single & batch)."""
+"""High-level orchestration engine for PDF to EPUB 3 conversion (single & batch)."""
 
 from __future__ import annotations
 
 import logging
 import re
 import shutil
-import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -13,13 +12,11 @@ from typing import Any, Callable, Optional
 
 from .config import ConfigManager
 from .epub_builder import EPUBBuilder
-from .kindle_encoder import KindleEncoder
 from .logger import ConversionCancelledError, ConverterError, setup_logger
 from .models import ConversionResult, DocumentData
 from .pdf_reader import PDFAnalyzer
-from .xteink_encoder import XteinkEncoder
 
-SUPPORTED_FORMATS = ("epub", "azw3", "xtc", "xtch", "xtcz")
+SUPPORTED_FORMATS = ("epub",)
 ProgressCallback = Callable[[str, int, int], None]
 
 _FORBIDDEN_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -67,26 +64,14 @@ class ConversionEngine:
         )
         self.analyzer = PDFAnalyzer(self.config, logger=self.logger)
         self.epub_builder = EPUBBuilder(self.config, logger=self.logger)
-        self.kindle_encoder = KindleEncoder(self.config, logger=self.logger)
-        self.xteink_encoder = XteinkEncoder(self.config, logger=self.logger)
 
     def check_dependencies(self) -> dict[str, bool]:
         """Inspect availability of internal and external backends."""
         return {
             "pdf_backend": self.analyzer.available_backend() != "none",
             "tesseract_ocr": self.analyzer.ocr.is_available(),
-            "calibre_ebook_convert": self.kindle_encoder.is_available(),
             "epubcheck": shutil.which("epubcheck") is not None,
-            "lz4": self._has_lz4(),
         }
-
-    @staticmethod
-    def _has_lz4() -> bool:
-        try:
-            import lz4.block  # noqa: F401
-            return True
-        except ImportError:
-            return False
 
     def _normalize_formats(self, formats: list[str]) -> list[str]:
         normalized: list[str] = []
@@ -166,65 +151,14 @@ class ConversionEngine:
         )
 
         results: list[ConversionResult] = []
-        want_epub = "epub" in normalized_formats
-        want_azw3 = "azw3" in normalized_formats
-
-        epub_path_for_kindle: Optional[Path] = None
-        temp_dir_obj: Optional[tempfile.TemporaryDirectory[str]] = None
-
-        try:
-            if want_epub or want_azw3:
-                if want_epub:
-                    target_epub = self._resolve_output_path(
-                        out_dir, "epub", base_stem, organize_by_format, _used_names, _used_names_lock
-                    )
-                else:
-                    temp_dir_obj = tempfile.TemporaryDirectory(prefix="pdfmulti_epub_")
-                    target_epub = Path(temp_dir_obj.name) / f"{base_stem}.epub"
-
-                if is_cancelled and is_cancelled():
-                    raise ConversionCancelledError("Konversi dibatalkan oleh pengguna.")
-                if progress_cb:
-                    progress_cb("Membangun EPUB 3", 1, 1)
-                epub_res = self.epub_builder.build(doc, target_epub)
-                epub_path_for_kindle = epub_res.output_path if epub_res.success else target_epub
-                if want_epub:
-                    results.append(epub_res)
-
-            for fmt in normalized_formats:
-                if is_cancelled and is_cancelled():
-                    raise ConversionCancelledError("Konversi dibatalkan oleh pengguna.")
-                if fmt == "epub":
-                    continue
-                if fmt == "azw3":
-                    if progress_cb:
-                        progress_cb("Mengonversi Kindle AZW3", 1, 1)
-                    target_azw3 = self._resolve_output_path(
-                        out_dir, "azw3", base_stem, organize_by_format, _used_names, _used_names_lock
-                    )
-                    results.append(
-                        self.kindle_encoder.encode_from_epub(
-                            epub_path_for_kindle or target_azw3.with_suffix(".epub"),
-                            target_azw3,
-                        )
-                    )
-                elif fmt in ("xtc", "xtch", "xtcz"):
-                    if progress_cb:
-                        progress_cb(f"Mengonversi Xteink {fmt.upper()}", 1, 1)
-                    target_xt = self._resolve_output_path(
-                        out_dir, fmt, base_stem, organize_by_format, _used_names, _used_names_lock
-                    )
-                    results.append(
-                        self.xteink_encoder.encode(
-                            doc=doc,
-                            fmt=fmt,
-                            output_path=target_xt,
-                            render_page_fn=self.analyzer.render_page_image,
-                        )
-                    )
-        finally:
-            if temp_dir_obj is not None:
-                temp_dir_obj.cleanup()
+        target_epub = self._resolve_output_path(
+            out_dir, "epub", base_stem, organize_by_format, _used_names, _used_names_lock
+        )
+        if is_cancelled and is_cancelled():
+            raise ConversionCancelledError("Konversi dibatalkan oleh pengguna.")
+        if progress_cb:
+            progress_cb("Membangun EPUB 3", 1, 1)
+        results.append(self.epub_builder.build(doc, target_epub))
 
         return doc, results
 

@@ -20,7 +20,6 @@ from pdfmulti.images import ImageOptimizer
 from pdfmulti.models import BBox, PageData, TextLine
 from pdfmulti.page_number import PageNumberRemover
 from pdfmulti.text_extractor import ContinuousFlowBuilder
-from pdfmulti.xteink_encoder import build_xtc_container, encode_xtg_1bit, encode_xth_2bit, wrap_xtcz
 
 
 class TestConfigManager(unittest.TestCase):
@@ -130,31 +129,3 @@ class TestImageOptimizer(unittest.TestCase):
         self.assertLessEqual(a1.width, 400)
         self.assertTrue(opt.is_full_page_image(BBox(0, 0, 595, 842), 595, 842))
         self.assertFalse(opt.is_full_page_image(BBox(100, 200, 320, 340), 595, 842))
-
-
-class TestXteinkEncoders(unittest.TestCase):
-    def test_xtg_xth_xtc_xtcz_binary_headers(self):
-        img = Image.new("L", (160, 240), color=180)
-        xtg = encode_xtg_1bit(img, 120, 160, dithering=True)
-        self.assertEqual(xtg[:4], b"XTG\x00")
-        w, h = struct.unpack("<HH", xtg[4:8])
-        self.assertEqual((w, h), (120, 160))
-
-        xth = encode_xth_2bit(img, 120, 160)
-        self.assertEqual(xth[:4], b"XTH\x00")
-
-        xtc = build_xtc_container([xtg], 120, 160, "Judul", "Penulis", "Pub", "id", magic=b"XTC\x00")
-        self.assertEqual(xtc[:4], b"XTC\x00")
-
-        xtch = build_xtc_container([xth], 120, 160, "Judul", "Penulis", "Pub", "id", magic=b"XTCH")
-        self.assertEqual(xtch[:4], b"XTCH")
-
-        xtcz, _used_lz4 = wrap_xtcz(xtc, block_size=1024)
-        self.assertEqual(xtcz[:4], b"XTZ4")
-        uncomp_size, blk_size = struct.unpack("<II", xtcz[4:12])
-        self.assertEqual(uncomp_size, len(xtc))
-        self.assertEqual(blk_size, 1024)
-
-
-if __name__ == "__main__":
-    unittest.main()

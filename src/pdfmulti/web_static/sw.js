@@ -1,10 +1,10 @@
-const CACHE_NAME = "pdf2ebook-shell-v22";
+const CACHE_NAME = "pdf2ebook-shell-v23";
 const APP_SHELL = [
   "/",
   "/manifest.json",
-  "/static/styles.css?v=22",
-  "/static/app.js?v=22",
-  "/static/pdf_preview.js?v=22",
+  "/static/styles.css?v=23",
+  "/static/app.js?v=23",
+  "/static/pdf_preview.js?v=23",
   "/static/icon-192.png",
   "/static/icon-512.png"
 ];
